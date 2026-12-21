@@ -117,8 +117,13 @@ jobs:
             --enable CONFIG_DEBUG_INFO_DWARF5 \
             --enable CONFIG_MEM_ALLOC_PROFILING
           make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
-          make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" vmlinux vmlinux.symvers modules_prepare
-          cp kout/vmlinux.symvers kout/Module.symvers
+          make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" vmlinux modules_prepare
+          ls -lh kout/vmlinux kout/*.symvers
+          if [ -s kout/vmlinux.symvers ]; then
+            cp kout/vmlinux.symvers kout/Module.symvers
+          fi
+          test -s kout/Module.symvers
+          wc -l kout/Module.symvers
           echo "=== Kernel release ==="
           cat kout/include/generated/utsrelease.h
           # Prune intermediate object files to keep actions/cache lean while preserving
