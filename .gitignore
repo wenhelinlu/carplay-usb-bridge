@@ -1,0 +1,18 @@
+# Build outputs
+/daemon/target/
+/kmod/*.o
+/kmod/*.ko
+/kmod/*.mod
+/kmod/*.mod.c
+/kmod/*.mod.o
+/kmod/.*.cmd
+/kmod/modules.order
+/kmod/Module.symvers
+/kmod/.tmp_versions/
+/dist/
+*.zip
+*.log
+
+# Local env
+.DS_Store
+Thumbs.db

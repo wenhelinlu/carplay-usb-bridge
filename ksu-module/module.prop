@@ -1,0 +1,6 @@
+id=carplay_usb_bridge
+name=CarPlay USB Bridge
+version=v0.1.0
+versionCode=1
+author=wenhelinlu
+description=Root USB gadget & role-switch bridge daemon for wired CarPlay (hypercar-wired) on SM8850 / Android 17.

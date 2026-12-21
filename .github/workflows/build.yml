@@ -1,0 +1,118 @@
+name: Build carplay-usb-bridge (arm64 + android16-6.12 GKI)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-daemon:
+    name: Build carplay-usbd (aarch64-linux-android)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Setup Android NDK r27c
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          local-cache: true
+
+      - name: Run host unit tests
+        working-directory: daemon
+        run: cargo test --locked || cargo test
+
+      - name: Build arm64 release binary
+        working-directory: daemon
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: cargo ndk -t arm64-v8a -o ../dist/jniLibs build --release
+
+      - name: Upload carplay-usbd artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: carplay-usbd-arm64
+          path: dist/jniLibs/arm64-v8a/carplay-usbd
+
+  prepare-kmod:
+    name: Stage carplay_gadget source for DDK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Arrange expected MODULE_NAME/ layout
+        run: |
+          mkdir -p staging/carplay_gadget
+          cp kmod/carplay_gadget.c kmod/Makefile staging/carplay_gadget/
+
+      - name: Upload module source artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: carplay_gadget
+          path: staging/carplay_gadget
+
+  build-kmod:
+    name: Build carplay_gadget.ko (android16-6.12 GKI)
+    needs: prepare-kmod
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: feicong/android-kernel-build-action@v2
+        with:
+          tag: android16-6.12
+          arch: aarch64
+          module-path: carplay_gadget
+          module-name: carplay_gadget
+          registry: ghcr
+
+  package-ksu-module:
+    name: Inspect outputs & package KernelSU module zip
+    needs: [ build-daemon, build-kmod ]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download carplay-usbd
+        uses: actions/download-artifact@v4
+        with:
+          name: carplay-usbd-arm64
+          path: ksu-pkg/bin
+
+      - name: Download kmod artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: kmod-out
+          pattern: '*carplay_gadget*'
+
+      - name: Assemble & inspect KSU module zip
+        run: |
+          mkdir -p ksu-pkg/modules
+          cp -r ksu-module/* ksu-pkg/
+          chmod 0755 ksu-pkg/bin/carplay-usbd ksu-pkg/service.sh ksu-pkg/uninstall.sh
+          KO_FILE="$(find kmod-out -name 'carplay_gadget.ko' | head -n 1)"
+          if [ -n "$KO_FILE" ]; then
+            echo "Found module: $KO_FILE"
+            modinfo "$KO_FILE" || true
+            cp "$KO_FILE" ksu-pkg/modules/carplay_gadget.ko
+          else
+            echo "WARNING: carplay_gadget.ko not found in downloaded artifacts; listing:"
+            find kmod-out -maxdepth 4
+          fi
+          mkdir -p dist
+          (cd ksu-pkg && zip -r ../dist/carplay-usb-bridge-ksu.zip .)
+
+      - name: Upload KernelSU module zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: carplay-usb-bridge-ksu
+          path: dist/carplay-usb-bridge-ksu.zip
