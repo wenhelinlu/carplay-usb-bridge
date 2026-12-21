@@ -56,6 +56,7 @@ impl Frame {
         writer.write_all(&bytes)
     }
 
+    #[allow(dead_code)]
     pub fn read_from<R: Read>(reader: &mut R) -> io::Result<Self> {
         let mut hdr = [0u8; 5];
         reader.read_exact(&mut hdr)?;
@@ -110,11 +111,155 @@ pub fn send_frame_with_fd(sock_fd: i32, frame: &Frame, attach_fd: Option<i32>) -
         }
     }
 
-    let n = unsafe { libc::sendmsg(sock_fd, &msg, 0) };
+    let n = unsafe { libc::sendmsg(sock_fd, &msg, libc::MSG_NOSIGNAL) };
     if n < 0 {
         return Err(io::Error::last_os_error());
     }
+    let written = n as usize;
+    if written < bytes.len() {
+        let mut offset = written;
+        while offset < bytes.len() {
+            let r = unsafe {
+                libc::send(
+                    sock_fd,
+                    bytes[offset..].as_ptr() as *const libc::c_void,
+                    bytes.len() - offset,
+                    libc::MSG_NOSIGNAL,
+                )
+            };
+            if r < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if r == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "short IPC write"));
+            }
+            offset += r as usize;
+        }
+    }
     Ok(())
+}
+
+/// Reads a single framed message plus an optional Unix FD received via `SCM_RIGHTS`.
+/// Returns `Ok(None)` on clean EOF.
+#[cfg(unix)]
+pub fn recv_frame_with_fd(sock_fd: i32) -> io::Result<Option<(Frame, Option<i32>)>> {
+    use std::mem;
+    use std::ptr;
+
+    let mut hdr = [0u8; 5];
+    let mut got = 0usize;
+    let mut received_fd: Option<i32> = None;
+
+    let cmsg_space = unsafe { libc::CMSG_SPACE(mem::size_of::<libc::c_int>() as u32) } as usize;
+    let mut cmsg_buf = vec![0u8; cmsg_space];
+
+    while got < hdr.len() {
+        let mut iov = libc::iovec {
+            iov_base: hdr[got..].as_mut_ptr() as *mut libc::c_void,
+            iov_len: hdr.len() - got,
+        };
+        let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        if got == 0 {
+            msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
+            msg.msg_controllen = cmsg_space as _;
+        }
+        let n = unsafe { libc::recvmsg(sock_fd, &mut msg, 0) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if n == 0 {
+            if got == 0 {
+                return Ok(None);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated IPC header",
+            ));
+        }
+        if got == 0 {
+            unsafe {
+                let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+                while !cmsg.is_null() {
+                    if (*cmsg).cmsg_level == libc::SOL_SOCKET
+                        && (*cmsg).cmsg_type == libc::SCM_RIGHTS
+                        && (*cmsg).cmsg_len as usize
+                            >= libc::CMSG_LEN(mem::size_of::<libc::c_int>() as u32) as usize
+                    {
+                        let mut fd: libc::c_int = -1;
+                        ptr::copy_nonoverlapping(
+                            libc::CMSG_DATA(cmsg),
+                            &mut fd as *mut libc::c_int as *mut u8,
+                            mem::size_of::<libc::c_int>(),
+                        );
+                        if fd >= 0 {
+                            if let Some(prev) = received_fd.replace(fd) {
+                                libc::close(prev);
+                            }
+                        }
+                    }
+                    cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+                }
+            }
+        }
+        got += n as usize;
+    }
+
+    let msg_type = hdr[0];
+    let len = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+    if len > MAX_PAYLOAD_LEN {
+        if let Some(fd) = received_fd {
+            unsafe { libc::close(fd) };
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("IPC payload too large: {len}"),
+        ));
+    }
+
+    let mut payload = vec![0u8; len];
+    let mut off = 0usize;
+    while off < len {
+        let n = unsafe {
+            libc::recv(
+                sock_fd,
+                payload[off..].as_mut_ptr() as *mut libc::c_void,
+                len - off,
+                0,
+            )
+        };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if let Some(fd) = received_fd {
+                unsafe { libc::close(fd) };
+            }
+            return Err(err);
+        }
+        if n == 0 {
+            if let Some(fd) = received_fd {
+                unsafe { libc::close(fd) };
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated IPC payload",
+            ));
+        }
+        off += n as usize;
+    }
+
+    Ok(Some((Frame { msg_type, payload }, received_fd)))
 }
 
 #[cfg(test)]

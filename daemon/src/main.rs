@@ -4,10 +4,12 @@
 //!   probe          Show current USB gadget/role/Type-C state, usbfs candidates, and NCM ifaces
 //!   watch-gadget   Read EP0 JSON events from /dev/carplay_gadget (optionally auto-switch on 0x51)
 //!   role-host      Switch DWC3 role to host without altering power_role
+//!   iap2-detect    Send M3 iAP2 detect marker (FF 55 02 00 EE 10) over usbfs and print reply hex
 //!   restore        Restore default USB role + ConfigFS g1 + sys.usb.config=adb
-//!   daemon         Stub entrypoint for Unix domain socket IPC server (M3/M4)
+//!   daemon         Run Unix domain socket IPC server (`docs/PROTOCOL-IPC.md`)
 
 mod configfs;
+mod daemon;
 mod ipc;
 mod net;
 mod usbfs;
@@ -22,6 +24,7 @@ fn print_usage() {
            carplay-usbd probe\n\
            carplay-usbd watch-gadget [--auto-switch]\n\
            carplay-usbd role-host\n\
+           carplay-usbd iap2-detect\n\
            carplay-usbd restore [config] [udc]\n\
            carplay-usbd daemon [socket_path]",
         env!("CARGO_PKG_VERSION")
@@ -97,6 +100,32 @@ fn cmd_watch_gadget(auto_switch: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+fn cmd_iap2_detect() -> std::io::Result<()> {
+    let cand = usbfs::scan_usbfs()
+        .into_iter()
+        .find(|c| c.iap2.is_some())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no USB device exposing iAP2 (0xFF/0xF0/0x00) found",
+            )
+        })?;
+    eprintln!(
+        "opening {} ({:04x}:{:04x})...",
+        cand.path, cand.vid, cand.pid
+    );
+    let dev = usbfs::UsbfsIap2::open(&cand)?;
+    let written = dev.write_bulk(&usbfs::IAP2_DETECT_MARKER, 2000)?;
+    println!(
+        "TX ({written}B): {}",
+        usbfs::format_hex(&usbfs::IAP2_DETECT_MARKER)
+    );
+    let mut buf = [0u8; 512];
+    let n = dev.read_bulk(&mut buf, 3000)?;
+    println!("RX ({n}B): {}", usbfs::format_hex(&buf[..n]));
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let Some(cmd) = args.get(1).map(String::as_str) else {
@@ -120,6 +149,7 @@ fn main() {
             }
             Err(e) => Err(e),
         },
+        "iap2-detect" => cmd_iap2_detect(),
         "restore" => {
             let cfg = args.get(2).map(String::as_str).unwrap_or("adb");
             let udc = args
@@ -133,8 +163,7 @@ fn main() {
                 .get(2)
                 .map(String::as_str)
                 .unwrap_or("/dev/socket/carplay_usb.sock");
-            eprintln!("daemon IPC server scaffold ready (socket={sock}); M3/M4 transport loop pending M2 enumeration data.");
-            Ok(())
+            daemon::run_server(sock)
         }
         "-h" | "--help" | "help" => {
             print_usage();

@@ -81,7 +81,8 @@ pub fn setprop(key: &str, val: &str) -> io::Result<()> {
 pub fn unbind_default_gadget() -> io::Result<()> {
     let _ = setprop("sys.usb.config", "none");
     if Path::new(GADGET_G1_UDC).exists() {
-        write_node(GADGET_G1_UDC, "")?;
+        // On myron/Android 17 configfs, writing "none" reliably unbinds ("" is a no-op).
+        write_node(GADGET_G1_UDC, "none")?;
     }
     Ok(())
 }
