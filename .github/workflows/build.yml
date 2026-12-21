@@ -235,7 +235,7 @@ jobs:
           export PATH="$HOME/pahole-v1.30/bin:$HOME/clang-r536225/bin:$PATH"
           # Device has CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y (selected by CONFIG_RUST=y).
           # kout was built with CONFIG_RUST=n, so pass the exact Makefile flag explicitly.
-          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__ -fsanitize-cfi-icall-experimental-normalize-integers"
+          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__ -fsanitize-cfi-icall-experimental-normalize-integers -Wno-unused-command-line-argument"
           export KBUILD_GENDWARFKSYMS_STABLE=1
           make -C kout M="$PWD/kmod" ARCH=arm64 LLVM=1 LLVM_IAS=1 modules
           ls -lh kmod/carplay_gadget.ko
