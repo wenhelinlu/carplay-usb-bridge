@@ -40,35 +40,173 @@ jobs:
           name: carplay-usbd-arm64
           path: daemon/target/aarch64-linux-android/release/carplay-usbd
 
-  prepare-kmod:
-    name: Stage carplay_gadget source for DDK
+  build-kmod:
+    name: Build carplay_gadget.ko (android16-6.12-2026-03 / 6.12.69)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - name: Arrange expected MODULE_NAME/ layout
+      - name: Free disk space for kernel build
         run: |
-          mkdir -p staging/carplay_gadget
-          cp kmod/carplay_gadget.c kmod/Makefile staging/carplay_gadget/
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android || true
+          df -h
 
-      - name: Upload module source artifact
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev libdw-dev pahole rsync zstd python3 git ca-certificates
+          pahole --version
+
+      - name: Cache clang-r536225
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ~/clang-r536225
+          key: clang-r536225-linux-x86-v1
+
+      - name: Fetch clang-r536225 (matches device r536225 / clang 19.0.1)
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth=1 --branch main-kernel-2025 --filter=blob:none --sparse \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 /tmp/clang-repo
+          git -C /tmp/clang-repo sparse-checkout set clang-r536225
+          mv /tmp/clang-repo/clang-r536225 "$HOME/clang-r536225"
+          rm -rf /tmp/clang-repo
+          "$HOME/clang-r536225/bin/clang" --version
+
+      - name: Fetch android16-6.12-2026-03 kernel source (6.12.69-android16-6)
+        run: |
+          git clone --depth=1 --branch android16-6.12-2026-03 \
+            https://android.googlesource.com/kernel/common ksrc
+          head -n 5 ksrc/Makefile
+          cat ksrc/build.config.constants
+          echo "KSRC_SHA=$(git -C ksrc rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+
+      - name: Cache prepared kernel output (kout)
+        id: cache-kout
+        uses: actions/cache@v4
+        with:
+          path: kout
+          key: kout-6.12.69-android16-6-r536225-v1-${{ env.KSRC_SHA }}
+
+      - name: Configure & build vmlinux + vmlinux.symvers (no LTO, no Rust)
+        if: steps.cache-kout.outputs.cache-hit != 'true'
+        run: |
+          export PATH="$HOME/clang-r536225/bin:$PATH"
+          clang --version
+          mkdir -p kout
+          make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+          ksrc/scripts/config --file kout/.config \
+            --disable CONFIG_RUST \
+            --disable CONFIG_ANDROID_BINDER_IPC_RUST \
+            --disable CONFIG_AUTOFDO_CLANG \
+            --disable CONFIG_PROPELLER_CLANG \
+            --disable CONFIG_LTO_CLANG_FULL \
+            --disable CONFIG_LTO_CLANG_THIN \
+            --disable CONFIG_TRIM_UNUSED_KSYMS \
+            --set-str CONFIG_LOCALVERSION "-android16-6-4k" \
+            --disable CONFIG_LOCALVERSION_AUTO \
+            --enable CONFIG_MODVERSIONS \
+            --enable CONFIG_GENDWARFKSYMS \
+            --enable CONFIG_EXTENDED_MODVERSIONS \
+            --enable CONFIG_BASIC_MODVERSIONS \
+            --enable CONFIG_CFI_CLANG \
+            --enable CONFIG_DEBUG_INFO_BTF \
+            --enable CONFIG_DEBUG_INFO_DWARF5 \
+            --enable CONFIG_MEM_ALLOC_PROFILING
+          make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" vmlinux vmlinux.symvers modules_prepare
+          cp kout/vmlinux.symvers kout/Module.symvers
+          echo "=== Kernel release ==="
+          cat kout/include/generated/utsrelease.h
+          # Prune intermediate object files to keep actions/cache lean while preserving
+          # vmlinux (BTF base), Module.symvers, scripts/, include/, and generated headers.
+          find kout -not -path 'kout/scripts/*' -not -path 'kout/tools/*' -name '*.o' -delete
+          find kout -not -path 'kout/scripts/*' -not -path 'kout/tools/*' -name '*.o.cmd' -delete
+          find kout -name '*.symversions' -delete
+          find kout -not -path 'kout/scripts/*' -not -path 'kout/tools/*' -name '*.a' -delete
+          rm -rf kout/.tmp*
+          du -sh kout
+          df -h
+
+      - name: Build carplay_gadget.ko out-of-tree
+        run: |
+          export PATH="$HOME/clang-r536225/bin:$PATH"
+          make -C kout M="$PWD/kmod" ARCH=arm64 LLVM=1 LLVM_IAS=1 modules
+          ls -lh kmod/carplay_gadget.ko
+          modinfo kmod/carplay_gadget.ko || readelf -p .modinfo kmod/carplay_gadget.ko || true
+
+      - name: Verify symbol CRCs against Redmi K90 Pro Max (myron)
+        run: |
+          python3 - kmod/carplay_gadget.ko <<'PY'
+          import struct, sys
+
+          DEVICE_CRCS = {
+              'mem_alloc_profiling_key':    0x8ee1928d,
+              'kmalloc_caches':             0x53c5fc86,
+              '__kmalloc_cache_noprof':     0x2f35adfc,
+              '__init_waitqueue_head':      0xde463212,
+              '_printk':                    0x16b5b21d,
+              'kfree':                      0x31359e90,
+              'init_wait_entry':            0x6668f05d,
+              'prepare_to_wait_event':      0xa29be00c,
+              'schedule':                   0xd272d446,
+              'finish_wait':                0x3d03c2e0,
+              '__stack_chk_fail':           0xd272d446,
+              'usb_ep_alloc_request':       0x207ecc3d,
+              'usb_ep_free_request':        0x9ef6ce06,
+              'memset':                     0x110f4d3a,
+              'usb_ep_queue':               0x5d806e7e,
+              '_raw_spin_lock_irqsave':     0xaa615763,
+              '_raw_spin_unlock_irqrestore':0x582af1c8,
+              '__wake_up':                  0xf7c60e8b,
+              'strlen':                     0x90d19584,
+              'scnprintf':                  0xf4386284,
+              'module_layout':              0x797f2b3e,
+          }
+
+          with open(sys.argv[1], 'rb') as f:
+              data = f.read()
+          e_shoff, = struct.unpack_from('<Q', data, 40)
+          e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 58)
+          shdrs = [struct.unpack_from('<IIQQQQIIQQ', data, e_shoff + i*e_shentsize) for i in range(e_shnum)]
+          shstr_off = shdrs[e_shstrndx][4]
+          def cstr(off): return data[off:data.index(b'\x00', off)].decode('utf-8', 'replace')
+          secs = {cstr(shstr_off + sh[0]): data[sh[4]:sh[4]+sh[5]] for sh in shdrs}
+
+          vers = {}
+          b = secs['__versions']
+          for off in range(0, len(b), 64):
+              crc, = struct.unpack_from('<Q', b, off)
+              name = b[off+8:off+64].split(b'\x00', 1)[0].decode('utf-8', 'replace')
+              if name:
+                  vers[name] = crc & 0xffffffff
+
+          matched = mismatched = 0
+          for sym, dev_crc in DEVICE_CRCS.items():
+              if sym not in vers:
+                  print(f'  MISSING  {sym:30s} dev=0x{dev_crc:08x}')
+                  continue
+              ci_crc = vers[sym]
+              ok = (ci_crc == dev_crc)
+              print(f'  {"MATCH" if ok else "MISMATCH":8s} {sym:30s} ci=0x{ci_crc:08x} dev=0x{dev_crc:08x}')
+              if ok:
+                  matched += 1
+              else:
+                  mismatched += 1
+
+          print(f'\nSummary: {matched} MATCH, {mismatched} MISMATCH (total built imports: {len(vers)})')
+          if mismatched:
+              sys.exit(1)
+          PY
+
+      - name: Upload carplay_gadget.ko artifact
         uses: actions/upload-artifact@v4
         with:
-          name: carplay_gadget
-          path: staging/carplay_gadget
-
-  build-kmod:
-    name: Build carplay_gadget.ko (android16-6.12 GKI)
-    needs: prepare-kmod
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: feicong/android-kernel-build-action@v2
-        with:
-          tag: android16-6.12
-          arch: aarch64
-          module-path: carplay_gadget
-          module-name: carplay_gadget
-          registry: ghcr
+          name: carplay_gadget-ko-6.12.69
+          path: kmod/carplay_gadget.ko
 
   package-ksu-module:
     name: Inspect outputs & package KernelSU module zip
@@ -86,7 +224,7 @@ jobs:
       - name: Download kmod artifacts
         uses: actions/download-artifact@v4
         with:
-          name: Image-android16-6.12-aarch64
+          name: carplay_gadget-ko-6.12.69
           path: kmod-out
 
       - name: Assemble & inspect KSU module zip
