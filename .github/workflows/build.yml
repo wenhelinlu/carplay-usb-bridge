@@ -58,14 +58,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev libdw-dev zlib1g-dev cmake make gcc rsync zstd python3 git ca-certificates
 
-      - name: Cache pahole v1.30
+      - name: Restore pahole v1.30 cache
         id: cache-pahole
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/pahole-v1.30
           key: pahole-v1.30-ubuntu-24.04-v1
 
       - name: Build pahole v1.30 (fixes 4096 per-CPU var BTF limit)
+        id: build-pahole
         if: steps.cache-pahole.outputs.cache-hit != 'true'
         run: |
           git clone --depth=1 --recurse-submodules --branch v1.30 \
@@ -79,6 +80,13 @@ jobs:
           cmake --install /tmp/dwarves/build
           rm -rf /tmp/dwarves
           "$HOME/pahole-v1.30/bin/pahole" --version
+
+      - name: Save pahole v1.30 cache
+        if: always() && steps.cache-pahole.outputs.cache-hit != 'true' && steps.build-pahole.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/pahole-v1.30
+          key: pahole-v1.30-ubuntu-24.04-v1
 
       - name: Restore clang-r536225 cache
         id: cache-clang
@@ -118,12 +126,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: kout
-          key: kout-6.12.69-android16-6-r536225-v1-${{ env.KSRC_SHA }}
+          key: kout-6.12.69-android16-6-r536225-stable-v2-${{ env.KSRC_SHA }}
 
-      - name: Configure & build vmlinux + vmlinux.symvers (no LTO, no Rust)
+      - name: Configure & fast-probe 6 critical CRCs (KBUILD_GENDWARFKSYMS_STABLE=1)
         if: steps.cache-kout.outputs.cache-hit != 'true'
         run: |
           export PATH="$HOME/pahole-v1.30/bin:$HOME/clang-r536225/bin:$PATH"
+          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__"
+          export KBUILD_GENDWARFKSYMS_STABLE=1
           which pahole && pahole --version
           clang --version
           mkdir -p kout
@@ -148,6 +158,67 @@ jobs:
             --enable CONFIG_DEBUG_INFO_DWARF5 \
             --enable CONFIG_MEM_ALLOC_PROFILING
           make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" modules_prepare
+          # Fast-fail CRC probe on 3 single TUs before spending ~30m building vmlinux.
+          make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" \
+            drivers/usb/gadget/udc/core.o mm/slab_common.o kernel/module/main.o
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          EXPECTED = {
+              'usb_ep_alloc_request':   0x207ecc3d,
+              'usb_ep_free_request':    0x9ef6ce06,
+              'usb_ep_queue':           0x5d806e7e,
+              'kmalloc_caches':         0x53c5fc86,
+              '__kmalloc_cache_noprof': 0x2f35adfc,
+              'module_layout':          0x797f2b3e,
+          }
+          cmd_files = [
+              pathlib.Path('kout/drivers/usb/gadget/udc/.core.o.cmd'),
+              pathlib.Path('kout/mm/.slab_common.o.cmd'),
+              pathlib.Path('kout/kernel/module/.main.o.cmd'),
+          ]
+          found = {}
+          pat = re.compile(r'__crc_([A-Za-z0-9_]+)\s*[:+]?=\s*(0x[0-9a-fA-F]+)')
+          for cf in cmd_files:
+              if not cf.exists():
+                  print(f'MISSING cmd file: {cf}')
+                  continue
+              txt = cf.read_text(errors='replace')
+              for m in pat.finditer(txt):
+                  found[m.group(1)] = int(m.group(2), 16)
+              if not any(k in found for k in EXPECTED):
+                  print(f'--- tail {cf} ---')
+                  print('\n'.join(txt.splitlines()[-25:]))
+
+          # Fallback: check .symversions files if generated
+          if not found:
+              for sv in pathlib.Path('kout').rglob('*.symversions'):
+                  for line in sv.read_text(errors='replace').splitlines():
+                      m = pat.search(line)
+                      if m:
+                          found[m.group(1)] = int(m.group(2), 16)
+
+          bad = 0
+          for sym, dev_crc in EXPECTED.items():
+              if sym not in found:
+                  print(f'  UNKNOWN  {sym:24s} dev=0x{dev_crc:08x}')
+                  bad += 1
+              elif found[sym] == dev_crc:
+                  print(f'  MATCH    {sym:24s} ci=0x{found[sym]:08x} dev=0x{dev_crc:08x}')
+              else:
+                  print(f'  MISMATCH {sym:24s} ci=0x{found[sym]:08x} dev=0x{dev_crc:08x}')
+                  bad += 1
+          if bad:
+              sys.exit(1)
+          PY
+
+      - name: Build vmlinux + vmlinux.symvers (no LTO, no Rust)
+        if: steps.cache-kout.outputs.cache-hit != 'true'
+        run: |
+          export PATH="$HOME/pahole-v1.30/bin:$HOME/clang-r536225/bin:$PATH"
+          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__"
+          export KBUILD_GENDWARFKSYMS_STABLE=1
           make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" vmlinux modules_prepare
           ls -lh kout/vmlinux kout/*.symvers
           if [ -s kout/vmlinux.symvers ]; then
@@ -170,6 +241,8 @@ jobs:
       - name: Build carplay_gadget.ko out-of-tree
         run: |
           export PATH="$HOME/pahole-v1.30/bin:$HOME/clang-r536225/bin:$PATH"
+          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__"
+          export KBUILD_GENDWARFKSYMS_STABLE=1
           make -C kout M="$PWD/kmod" ARCH=arm64 LLVM=1 LLVM_IAS=1 modules
           ls -lh kmod/carplay_gadget.ko
           modinfo kmod/carplay_gadget.ko || readelf -p .modinfo kmod/carplay_gadget.ko || true
