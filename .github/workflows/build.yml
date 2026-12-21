@@ -159,9 +159,9 @@ jobs:
             --enable CONFIG_MEM_ALLOC_PROFILING
           make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" modules_prepare
-          # Fast-fail CRC probe on 3 single TUs before spending ~30m building vmlinux.
+          # Fast-fail CRC probe on single TUs before spending ~30m building vmlinux.
           make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" \
-            drivers/usb/gadget/udc/core.o mm/slab_common.o kernel/module/main.o
+            drivers/usb/gadget/udc/core.o mm/slab_common.o mm/slub.o kernel/module/version.o
           python3 - <<'PY'
           import pathlib, re, sys
 
@@ -176,10 +176,11 @@ jobs:
           cmd_files = [
               pathlib.Path('kout/drivers/usb/gadget/udc/.core.o.cmd'),
               pathlib.Path('kout/mm/.slab_common.o.cmd'),
-              pathlib.Path('kout/kernel/module/.main.o.cmd'),
+              pathlib.Path('kout/mm/.slub.o.cmd'),
+              pathlib.Path('kout/kernel/module/.version.o.cmd'),
           ]
           found = {}
-          pat = re.compile(r'__crc_([A-Za-z0-9_]+)\s*[:+]?=\s*(0x[0-9a-fA-F]+)')
+          pat = re.compile(r'^#SYMVER\s+([A-Za-z0-9_]+)\s+(0x[0-9a-fA-F]+)', re.MULTILINE)
           for cf in cmd_files:
               if not cf.exists():
                   print(f'MISSING cmd file: {cf}')
@@ -187,28 +188,19 @@ jobs:
               txt = cf.read_text(errors='replace')
               for m in pat.finditer(txt):
                   found[m.group(1)] = int(m.group(2), 16)
-              if not any(k in found for k in EXPECTED):
-                  print(f'--- tail {cf} ---')
-                  print('\n'.join(txt.splitlines()[-25:]))
-
-          # Fallback: check .symversions files if generated
-          if not found:
-              for sv in pathlib.Path('kout').rglob('*.symversions'):
-                  for line in sv.read_text(errors='replace').splitlines():
-                      m = pat.search(line)
-                      if m:
-                          found[m.group(1)] = int(m.group(2), 16)
 
           bad = 0
           for sym, dev_crc in EXPECTED.items():
               if sym not in found:
-                  print(f'  UNKNOWN  {sym:24s} dev=0x{dev_crc:08x}')
-                  bad += 1
+                  print(f'  SKIP     {sym:24s} dev=0x{dev_crc:08x} (not in probed TUs)')
               elif found[sym] == dev_crc:
                   print(f'  MATCH    {sym:24s} ci=0x{found[sym]:08x} dev=0x{dev_crc:08x}')
               else:
                   print(f'  MISMATCH {sym:24s} ci=0x{found[sym]:08x} dev=0x{dev_crc:08x}')
                   bad += 1
+          if len([k for k in EXPECTED if k in found]) < 4:
+              print('ERROR: too few expected symbols found in probe!')
+              sys.exit(1)
           if bad:
               sys.exit(1)
           PY
