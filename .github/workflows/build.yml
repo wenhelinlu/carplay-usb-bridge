@@ -233,16 +233,23 @@ jobs:
       - name: Build carplay_gadget.ko out-of-tree
         run: |
           export PATH="$HOME/pahole-v1.30/bin:$HOME/clang-r536225/bin:$PATH"
-          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__"
+          # Device has CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y (selected by CONFIG_RUST=y).
+          # kout was built with CONFIG_RUST=n, so pass the exact Makefile flag explicitly.
+          export KCFLAGS="-D__ANDROID_COMMON_KERNEL__ -fsanitize-cfi-icall-experimental-normalize-integers"
           export KBUILD_GENDWARFKSYMS_STABLE=1
           make -C kout M="$PWD/kmod" ARCH=arm64 LLVM=1 LLVM_IAS=1 modules
           ls -lh kmod/carplay_gadget.ko
           modinfo kmod/carplay_gadget.ko || readelf -p .modinfo kmod/carplay_gadget.ko || true
 
-      - name: Verify symbol CRCs against Redmi K90 Pro Max (myron)
+      - name: Verify symbol CRCs & kCFI type IDs against Redmi K90 Pro Max (myron)
         run: |
           python3 - kmod/carplay_gadget.ko <<'PY'
           import struct, sys
+
+          EXPECTED_KCFI = {
+              'init_module':    0x6fbb3035,
+              'cleanup_module': 0xe5c47d60,
+          }
 
           DEVICE_CRCS = {
               'mem_alloc_profiling_key':    0x8ee1928d,
@@ -298,8 +305,26 @@ jobs:
               else:
                   mismatched += 1
 
-          print(f'\nSummary: {matched} MATCH, {mismatched} MISMATCH (total built imports: {len(vers)})')
-          if mismatched:
+          print(f'\nCRC Summary: {matched} MATCH, {mismatched} MISMATCH (total built imports: {len(vers)})')
+          # Check kCFI typeid preamble words (4 bytes before function entry)
+          symtab_sec = secs['.symtab']
+          strtab_sec = secs['.strtab']
+          def sname(idx):
+              return strtab_sec[idx:strtab_sec.index(b'\x00', idx)].decode('utf-8', 'replace')
+          kcfi_bad = 0
+          for o in range(0, len(symtab_sec), 24):
+              st_name, st_info, st_other, st_shndx, st_value, st_size = struct.unpack_from('<IBBHQQ', symtab_sec, o)
+              nm = sname(st_name)
+              if nm in EXPECTED_KCFI:
+                  sh = shdrs[st_shndx]
+                  sec_bytes = data[sh[4]:sh[4]+sh[5]]
+                  pre = struct.unpack_from('<I', sec_bytes, st_value - 4)[0]
+                  exp = EXPECTED_KCFI[nm]
+                  ok = (pre == exp)
+                  print(f'  KCFI {"MATCH" if ok else "MISMATCH":8s} {nm:20s} ci=0x{pre:08x} dev=0x{exp:08x}')
+                  if not ok:
+                      kcfi_bad += 1
+          if mismatched or kcfi_bad:
               sys.exit(1)
           PY
 
