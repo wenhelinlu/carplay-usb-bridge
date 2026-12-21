@@ -7,7 +7,7 @@ Goal: Confirm the car head unit recognizes `0x05AC:0x12A8` and logs the exact ve
 - [ ] Build `kmod/carplay_gadget.ko` against `android16-6.12` GKI headers matching `6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k`.
 - [ ] Keep wireless ADB active (`ksu_adb_port`).
 - [ ] Unbind `g1` (`setprop sys.usb.config none`, clear `/config/usb_gadget/g1/UDC`).
-- [ ] Load `insmod carplay_gadget.ko udc_name=a600000.dwc3 auto_signal_51=0`.
+- [ ] Load `insmod carplay_gadget.ko udc_name=a600000.dwc3 ack_51=0`.
 - [ ] Plug phone into car head unit USB port.
 - [ ] Record `dmesg` / `/dev/carplay_gadget` lines for `USB_TYPE_VENDOR` requests (`bmRequestType`, `bRequest`, `wValue`, `wIndex`, `wLength`).
 - [ ] Restore USB via `tools/m2-restore.sh`.

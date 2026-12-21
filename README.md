@@ -48,7 +48,7 @@ See [docs/DEVICE-PROFILE-MYRON.md](docs/DEVICE-PROFILE-MYRON.md) for the full pr
 
 ## Milestones
 
-- **M1 (Observe-only):** Unbind `g1`, load `carplay_gadget.ko` (`mode=observe`), plug into car, capture exact EP0 `0x53`/`0x51` setup packets.
+- **M1 (Observe-only):** Unbind `g1`, load `carplay_gadget.ko` (`ack_51=0`), plug into car, capture exact EP0 `0x53`/`0x51` setup packets.
 - **M2 (Role Switch & Re-enum):** Respond to `0x51`, switch `a600000.ssusb-role-switch` to `host` (keep VBUS sink), confirm car enumerates with `FF/F0/00` (iAP2) + `02/0D` (CDC NCM).
 - **M3 (Raw Protocol Probe):** Run `FF 55 02 00 EE 10` -> `0x1D01` -> `0xAA05` over USB iAP2, verify `fe80::` reachability and `_airplay._tcp` mDNS on the NCM interface.
 - **M4 (HyperCar Integration):** Connect `hypercar-wired` `feat/wired-usb` branch to `carplay-usbd` and verify video, audio, and touch.

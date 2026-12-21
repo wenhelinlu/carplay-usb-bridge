@@ -37,13 +37,14 @@ jobs:
         working-directory: daemon
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: cargo ndk -t arm64-v8a -o ../dist/jniLibs build --release
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: cargo ndk -t arm64-v8a build --release
 
       - name: Upload carplay-usbd artifact
         uses: actions/upload-artifact@v4
         with:
           name: carplay-usbd-arm64
-          path: dist/jniLibs/arm64-v8a/carplay-usbd
+          path: daemon/target/aarch64-linux-android/release/carplay-usbd
 
   prepare-kmod:
     name: Stage carplay_gadget source for DDK
@@ -91,23 +92,28 @@ jobs:
       - name: Download kmod artifacts
         uses: actions/download-artifact@v4
         with:
+          name: Image-android16-6.12-aarch64
           path: kmod-out
-          pattern: '*carplay_gadget*'
 
       - name: Assemble & inspect KSU module zip
         run: |
           mkdir -p ksu-pkg/modules
           cp -r ksu-module/* ksu-pkg/
           chmod 0755 ksu-pkg/bin/carplay-usbd ksu-pkg/service.sh ksu-pkg/uninstall.sh
-          KO_FILE="$(find kmod-out -name 'carplay_gadget.ko' | head -n 1)"
-          if [ -n "$KO_FILE" ]; then
-            echo "Found module: $KO_FILE"
-            modinfo "$KO_FILE" || true
-            cp "$KO_FILE" ksu-pkg/modules/carplay_gadget.ko
-          else
-            echo "WARNING: carplay_gadget.ko not found in downloaded artifacts; listing:"
+          KO_FILE="$(find kmod-out -name '*.ko' | head -n 1)"
+          if [ -z "$KO_FILE" ]; then
+            echo "ERROR: no .ko found in downloaded artifacts; listing:"
             find kmod-out -maxdepth 4
+            exit 1
           fi
+          echo "Found module: $KO_FILE"
+          ls -lh "$KO_FILE"
+          modinfo "$KO_FILE" || readelf -p .modinfo "$KO_FILE" || true
+          echo "=== target device vermagic ==="
+          echo "6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k SMP preempt mod_unload modversions aarch64"
+          echo "=== ELF .modinfo / version sections ==="
+          readelf -S "$KO_FILE" | grep -E "modinfo|version|cfi|BTF" || true
+          cp "$KO_FILE" ksu-pkg/modules/carplay_gadget.ko
           mkdir -p dist
           (cd ksu-pkg && zip -r ../dist/carplay-usb-bridge-ksu.zip .)
 
