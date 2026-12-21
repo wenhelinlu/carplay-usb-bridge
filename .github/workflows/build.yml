@@ -43,7 +43,7 @@ jobs:
   build-kmod:
     name: Build carplay_gadget.ko (android16-6.12-2026-03 / 6.12.69)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
 
@@ -56,17 +56,39 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison flex libssl-dev libelf-dev libdw-dev pahole rsync zstd python3 git ca-certificates
-          pahole --version
+            bc bison flex libssl-dev libelf-dev libdw-dev zlib1g-dev cmake make gcc rsync zstd python3 git ca-certificates
 
-      - name: Cache clang-r536225
-        id: cache-clang
+      - name: Cache pahole v1.30
+        id: cache-pahole
         uses: actions/cache@v4
+        with:
+          path: ~/pahole-v1.30
+          key: pahole-v1.30-ubuntu-24.04-v1
+
+      - name: Build pahole v1.30 (fixes 4096 per-CPU var BTF limit)
+        if: steps.cache-pahole.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth=1 --recurse-submodules --branch v1.30 \
+            https://github.com/acmel/dwarves.git /tmp/dwarves
+          # Defensively bump fixed MAX_PERCPU_VAR_CNT if still present in this tag.
+          grep -n "MAX_PERCPU_VAR" /tmp/dwarves/btf_encoder.c || true
+          sed -i 's/#define MAX_PERCPU_VAR_CNT 4096/#define MAX_PERCPU_VAR_CNT 65536/' /tmp/dwarves/btf_encoder.c || true
+          cmake -S /tmp/dwarves -B /tmp/dwarves/build \
+            -D__LIB=lib -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$HOME/pahole-v1.30"
+          cmake --build /tmp/dwarves/build -j"$(nproc)"
+          cmake --install /tmp/dwarves/build
+          rm -rf /tmp/dwarves
+          "$HOME/pahole-v1.30/bin/pahole" --version
+
+      - name: Restore clang-r536225 cache
+        id: cache-clang
+        uses: actions/cache/restore@v4
         with:
           path: ~/clang-r536225
           key: clang-r536225-linux-x86-v1
 
       - name: Fetch clang-r536225 (matches device r536225 / clang 19.0.1)
+        id: fetch-clang
         if: steps.cache-clang.outputs.cache-hit != 'true'
         run: |
           git clone --depth=1 --branch main-kernel-2025 --filter=blob:none --sparse \
@@ -75,6 +97,13 @@ jobs:
           mv /tmp/clang-repo/clang-r536225 "$HOME/clang-r536225"
           rm -rf /tmp/clang-repo
           "$HOME/clang-r536225/bin/clang" --version
+
+      - name: Save clang-r536225 cache
+        if: always() && steps.cache-clang.outputs.cache-hit != 'true' && steps.fetch-clang.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/clang-r536225
+          key: clang-r536225-linux-x86-v1
 
       - name: Fetch android16-6.12-2026-03 kernel source (6.12.69-android16-6)
         run: |
@@ -94,7 +123,8 @@ jobs:
       - name: Configure & build vmlinux + vmlinux.symvers (no LTO, no Rust)
         if: steps.cache-kout.outputs.cache-hit != 'true'
         run: |
-          export PATH="$HOME/clang-r536225/bin:$PATH"
+          export PATH="$HOME/pahole-v1.30/bin:$HOME/clang-r536225/bin:$PATH"
+          which pahole && pahole --version
           clang --version
           mkdir -p kout
           make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
@@ -114,6 +144,7 @@ jobs:
             --enable CONFIG_BASIC_MODVERSIONS \
             --enable CONFIG_CFI_CLANG \
             --enable CONFIG_DEBUG_INFO_BTF \
+            --enable CONFIG_DEBUG_INFO_BTF_MODULES \
             --enable CONFIG_DEBUG_INFO_DWARF5 \
             --enable CONFIG_MEM_ALLOC_PROFILING
           make -C ksrc O="$PWD/kout" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
@@ -138,7 +169,7 @@ jobs:
 
       - name: Build carplay_gadget.ko out-of-tree
         run: |
-          export PATH="$HOME/clang-r536225/bin:$PATH"
+          export PATH="$HOME/pahole-v1.30/bin:$HOME/clang-r536225/bin:$PATH"
           make -C kout M="$PWD/kmod" ARCH=arm64 LLVM=1 LLVM_IAS=1 modules
           ls -lh kmod/carplay_gadget.ko
           modinfo kmod/carplay_gadget.ko || readelf -p .modinfo kmod/carplay_gadget.ko || true
