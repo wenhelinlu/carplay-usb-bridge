@@ -56,6 +56,12 @@ done
 chown "$APP_UID:$APP_GID" "$SOCK"
 chcon "$APP_CTX" "$SOCK" 2>/dev/null || true
 
+if ! pidof io.github.hypercar >/dev/null 2>&1; then
+  echo "[m4] waking io.github.hypercar (HyperOS drops broadcasts to cold apps)..."
+  am start -n io.github.hypercar/.ui.MainActivity >/dev/null 2>&1 || true
+  sleep 1.5
+fi
+
 echo "[m4] triggering HyperCar wired session (profile=$PROFILE mode=$MODE audio=$AUDIO tone=$TONE)..."
 am broadcast -n io.github.hypercar/.wired.WiredUsbReceiver \
   -a io.github.hypercar.START_WIRED_USB \
