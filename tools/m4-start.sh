@@ -63,7 +63,7 @@ if [ "$AUDIO" = "true" ] && [ "$TONE" != "true" ]; then
   APK_PATH=$(pm path io.github.hypercar 2>/dev/null | head -n 1 | sed 's/^package://')
   if [ -n "$APK_PATH" ]; then
     echo "[m4] starting WiredAudioHelper (REMOTE_SUBMIX, zero-Shizuku) on $AUDIO_SOCK..."
-    su 2000 -c "CLASSPATH='$APK_PATH' nohup app_process64 / io.github.hypercar.wired.WiredAudioHelper '$AUDIO_SOCK' > '$AUDIO_LOG' 2>&1 </dev/null &"
+    CLASSPATH="$APK_PATH" nohup app_process64 / io.github.hypercar.wired.WiredAudioHelper "$AUDIO_SOCK" > "$AUDIO_LOG" 2>&1 </dev/null &
     j=0
     while [ ! -S "$AUDIO_SOCK" ] && [ "$j" -lt 25 ]; do
       sleep 0.1
