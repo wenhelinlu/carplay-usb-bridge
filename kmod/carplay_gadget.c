@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * carplay_gadget.c — Minimal standalone USB gadget driver for wired CarPlay
- * bring-up (M1/M2) on rooted Android DWC3 phones (tested target: Linux 6.12
- * android16-6.12 GKI, a600000.dwc3).
+ * carplay_gadget.c — Standalone USB gadget driver for wired CarPlay bring-up
+ * (M1/M2) on rooted Android DWC3 phones (tested target: Linux 6.12
+ * android16-6.12-2026-03 GKI, a600000.dwc3, strict kCFI + extended modversions).
  *
- * Design goals:
- *   - Register a clean struct usb_gadget_driver (no kprobes, CFI-safe).
- *   - Present Apple-compatible VID:PID (default 0x05AC:0x12A8) and strings.
- *   - Log EVERY EP0 setup request (especially vendor 0x53 / 0x51 / 0x52) to
- *     both dmesg and /dev/carplay_gadget (pollable newline-delimited JSON).
- *   - Keep role switching in userspace (carplay-usbd) by default so IRQ/atomic
- *     setup() never sleeps and power_role is never forced unexpectedly.
+ * v2 changes (after 2016 Peugeot 308 M1 capture):
+ *   - Present authentic multi-configuration iPhone (0x05AC:0x12A8) descriptors
+ *     with real endpoints (bNumConfigurations=4: PTP, Audio/HID-style+Mux,
+ *     PTP+Apple USB Multiplexor, PTP+Mux+Apple Ethernet).
+ *   - Serve GET_DESCRIPTOR(CONFIG, idx) per configuration index and log idx.
+ *   - Log GET_DESCRIPTOR(STRING, idx) requests.
+ *   - Reply to vendor IN 0x53 with 4 bytes [reply_53_byte, 0, 0, 0] (default 0x01)
+ *     when wLength >= 4 (or 1 byte when wLength == 1).
+ *   - ACK vendor OUT 0x40 (Apple USB charging/current negotiation) when wLength==0.
+ *   - Keep role switching in userspace (carplay-usbd) so setup() never sleeps.
  */
 
 #include <linux/init.h>
@@ -34,7 +37,10 @@
 #define STR_MANUFACTURER 1
 #define STR_PRODUCT      2
 #define STR_SERIAL       3
-#define STR_CONFIG       4
+#define STR_CONFIG_PTP   4
+#define STR_CONFIG_IPOD  5
+#define STR_CONFIG_MUX   6
+#define STR_CONFIG_ETH   7
 
 static char *udc_name = "a600000.dwc3";
 module_param(udc_name, charp, 0444);
@@ -56,15 +62,25 @@ static char *serial_str = "00008110000000000000001E";
 module_param(serial_str, charp, 0444);
 MODULE_PARM_DESC(serial_str, "USB iSerialNumber string");
 
-static int reply_53_byte = 0x00;
+static int reply_53_byte = 0x01;
 module_param(reply_53_byte, int, 0644);
 MODULE_PARM_DESC(reply_53_byte,
-		 "Byte returned for vendor IN 0x53 (<0 to STALL instead)");
+		 "First byte returned for vendor IN 0x53 (default 0x01; <0 to STALL)");
+
+static int ack_40 = 1;
+module_param(ack_40, int, 0644);
+MODULE_PARM_DESC(ack_40,
+		 "1 = ACK vendor OUT 0x40 (charging/probe), 0 = STALL & log only");
 
 static int ack_51 = 1;
 module_param(ack_51, int, 0644);
 MODULE_PARM_DESC(ack_51,
 		 "1 = ACK vendor 0x51 and emit role_switch_req, 0 = STALL & log only");
+
+static int single_config_idx = -1;
+module_param(single_config_idx, int, 0444);
+MODULE_PARM_DESC(single_config_idx,
+		 "-1 = expose all 4 iPhone configs, 0..3 = expose only that config");
 
 struct cp_dev {
 	struct usb_gadget *gadget;
@@ -81,7 +97,7 @@ struct cp_dev {
 
 static struct cp_dev *g_cp;
 
-/* Descriptors */
+/* Device descriptor */
 static struct usb_device_descriptor cp_device_desc = {
 	.bLength            = USB_DT_DEVICE_SIZE,
 	.bDescriptorType    = USB_DT_DEVICE,
@@ -96,7 +112,7 @@ static struct usb_device_descriptor cp_device_desc = {
 	.iManufacturer      = STR_MANUFACTURER,
 	.iProduct           = STR_PRODUCT,
 	.iSerialNumber      = STR_SERIAL,
-	.bNumConfigurations = 1,
+	.bNumConfigurations = 4,
 };
 
 static struct usb_qualifier_descriptor cp_qual_desc = {
@@ -107,37 +123,73 @@ static struct usb_qualifier_descriptor cp_qual_desc = {
 	.bDeviceSubClass    = 0x00,
 	.bDeviceProtocol    = 0x00,
 	.bMaxPacketSize0    = 64,
-	.bNumConfigurations = 1,
+	.bNumConfigurations = 4,
 	.bRESERVED          = 0,
 };
 
-struct cp_config_bundle {
-	struct usb_config_descriptor cfg;
-	struct usb_interface_descriptor intf;
-} __packed;
+/* Helper macros for compact High-Speed endpoint descriptors (7 bytes each) */
+#define CP_EP_DESC(addr, attrs, maxp, interval) \
+	7, USB_DT_ENDPOINT, (addr), (attrs), ((maxp) & 0xff), (((maxp) >> 8) & 0xff), (interval)
 
-static const struct cp_config_bundle cp_config_desc = {
-	.cfg = {
-		.bLength             = USB_DT_CONFIG_SIZE,
-		.bDescriptorType     = USB_DT_CONFIG,
-		.wTotalLength        = cpu_to_le16(sizeof(struct cp_config_bundle)),
-		.bNumInterfaces      = 1,
-		.bConfigurationValue = 1,
-		.iConfiguration      = STR_CONFIG,
-		.bmAttributes        = USB_CONFIG_ATT_ONE | USB_CONFIG_ATT_SELFPOWER,
-		.bMaxPower           = 250, /* 500 mA */
-	},
-	.intf = {
-		.bLength            = USB_DT_INTERFACE_SIZE,
-		.bDescriptorType    = USB_DT_INTERFACE,
-		.bInterfaceNumber   = 0,
-		.bAlternateSetting  = 0,
-		.bNumEndpoints      = 0,
-		.bInterfaceClass    = USB_CLASS_VENDOR_SPEC,
-		.bInterfaceSubClass = 0xfe,
-		.bInterfaceProtocol = 0x02,
-		.iInterface         = STR_CONFIG,
-	},
+#define CP_INTF_DESC(num, alt, num_ep, cls, sub, proto, str_idx) \
+	USB_DT_INTERFACE_SIZE, USB_DT_INTERFACE, (num), (alt), (num_ep), (cls), (sub), (proto), (str_idx)
+
+#define CP_CFG_DESC(total_len, num_intf, cfg_val, str_idx) \
+	USB_DT_CONFIG_SIZE, USB_DT_CONFIG, ((total_len) & 0xff), (((total_len) >> 8) & 0xff), \
+	(num_intf), (cfg_val), (str_idx), (USB_CONFIG_ATT_ONE | USB_CONFIG_ATT_SELFPOWER), 250
+
+/* Config 1: PTP (Still Image 06/01/01, 3 EPs) — total 39 bytes */
+static const u8 cp_cfg1_ptp[] = {
+	CP_CFG_DESC(39, 1, 1, STR_CONFIG_PTP),
+	CP_INTF_DESC(0, 0, 3, 0x06, 0x01, 0x01, STR_CONFIG_PTP),
+	CP_EP_DESC(0x81, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x02, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x83, USB_ENDPOINT_XFER_INT, 64, 10),
+};
+
+/* Config 2: Apple USB Multiplexor (FF/FE/02, 2 bulk EPs) — total 32 bytes */
+static const u8 cp_cfg2_mux[] = {
+	CP_CFG_DESC(32, 1, 2, STR_CONFIG_IPOD),
+	CP_INTF_DESC(0, 0, 2, USB_CLASS_VENDOR_SPEC, 0xfe, 0x02, STR_CONFIG_IPOD),
+	CP_EP_DESC(0x84, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x05, USB_ENDPOINT_XFER_BULK, 512, 0),
+};
+
+/* Config 3: PTP + Apple USB Multiplexor — total 62 bytes */
+static const u8 cp_cfg3_ptp_mux[] = {
+	CP_CFG_DESC(62, 2, 3, STR_CONFIG_MUX),
+	CP_INTF_DESC(0, 0, 3, 0x06, 0x01, 0x01, STR_CONFIG_PTP),
+	CP_EP_DESC(0x81, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x02, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x83, USB_ENDPOINT_XFER_INT, 64, 10),
+	CP_INTF_DESC(1, 0, 2, USB_CLASS_VENDOR_SPEC, 0xfe, 0x02, STR_CONFIG_MUX),
+	CP_EP_DESC(0x84, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x05, USB_ENDPOINT_XFER_BULK, 512, 0),
+};
+
+/* Config 4: PTP + Apple USB Multiplexor + Apple Mobile Device Ethernet (FF/FD/01) — total 71 bytes */
+static const u8 cp_cfg4_ptp_mux_eth[] = {
+	CP_CFG_DESC(71, 3, 4, STR_CONFIG_ETH),
+	CP_INTF_DESC(0, 0, 3, 0x06, 0x01, 0x01, STR_CONFIG_PTP),
+	CP_EP_DESC(0x81, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x02, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x83, USB_ENDPOINT_XFER_INT, 64, 10),
+	CP_INTF_DESC(1, 0, 2, USB_CLASS_VENDOR_SPEC, 0xfe, 0x02, STR_CONFIG_MUX),
+	CP_EP_DESC(0x84, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_EP_DESC(0x05, USB_ENDPOINT_XFER_BULK, 512, 0),
+	CP_INTF_DESC(2, 0, 0, USB_CLASS_VENDOR_SPEC, 0xfd, 0x01, STR_CONFIG_ETH),
+};
+
+struct cp_cfg_entry {
+	const u8 *data;
+	u16 len;
+};
+
+static const struct cp_cfg_entry cp_configs[] = {
+	{ cp_cfg1_ptp,         sizeof(cp_cfg1_ptp) },
+	{ cp_cfg2_mux,         sizeof(cp_cfg2_mux) },
+	{ cp_cfg3_ptp_mux,     sizeof(cp_cfg3_ptp_mux) },
+	{ cp_cfg4_ptp_mux_eth, sizeof(cp_cfg4_ptp_mux_eth) },
 };
 
 /* Event ring helper (safe from IRQ context) */
@@ -207,8 +259,14 @@ static int cp_handle_string(u8 *buf, int max_len, u8 idx)
 		return cp_encode_utf16_string(buf, max_len, "iPhone");
 	case STR_SERIAL:
 		return cp_encode_utf16_string(buf, max_len, serial_str ? serial_str : "00008110");
-	case STR_CONFIG:
-		return cp_encode_utf16_string(buf, max_len, "CarPlay");
+	case STR_CONFIG_PTP:
+		return cp_encode_utf16_string(buf, max_len, "PTP");
+	case STR_CONFIG_IPOD:
+		return cp_encode_utf16_string(buf, max_len, "iPod USB Interface");
+	case STR_CONFIG_MUX:
+		return cp_encode_utf16_string(buf, max_len, "PTP + Apple Mobile Device");
+	case STR_CONFIG_ETH:
+		return cp_encode_utf16_string(buf, max_len, "PTP + Apple Mobile Device + Apple USB Ethernet");
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -252,7 +310,7 @@ static int cp_queue_ep0(struct usb_gadget *gadget, struct usb_request *req, int 
 		return len;
 
 	req->length = min_t(unsigned int, len, w_length);
-	req->zero = (len < w_length);
+	req->zero = (len < w_length) && (len > 0) && (len % gadget->ep0->maxpacket == 0);
 	req->complete = cp_ep0_complete;
 	return usb_ep_queue(gadget->ep0, req, GFP_ATOMIC);
 }
@@ -299,18 +357,31 @@ static int cp_setup(struct usb_gadget *gadget, const struct usb_ctrlrequest *ctr
 				ret = sizeof(cp_qual_desc);
 				break;
 			case USB_DT_CONFIG:
-			case USB_DT_OTHER_SPEED_CONFIG:
-				memcpy(buf, &cp_config_desc, sizeof(cp_config_desc));
-				buf[1] = desc_type;
-				ret = sizeof(cp_config_desc);
-				cp_emit_event(cp, "{\"event\":\"get_config_desc\",\"type\":%u,\"wLength\":%u}\n",
-					      desc_type, w_length);
+			case USB_DT_OTHER_SPEED_CONFIG: {
+				u8 cfg_i = (single_config_idx >= 0 && single_config_idx < ARRAY_SIZE(cp_configs))
+					   ? (u8)single_config_idx : desc_idx;
+
+				if (cfg_i < ARRAY_SIZE(cp_configs)) {
+					memcpy(buf, cp_configs[cfg_i].data, cp_configs[cfg_i].len);
+					buf[1] = desc_type;
+					if (single_config_idx >= 0)
+						buf[5] = 1; /* bConfigurationValue=1 in single mode */
+					ret = cp_configs[cfg_i].len;
+				}
+				cp_emit_event(cp,
+					      "{\"event\":\"get_config_desc\",\"type\":%u,\"idx\":%u,\"wLength\":%u,\"len\":%d}\n",
+					      desc_type, desc_idx, w_length, ret);
 				break;
+			}
 			case USB_DT_STRING:
 				ret = cp_handle_string(buf, EP0_BUF_SIZE, desc_idx);
+				cp_emit_event(cp,
+					      "{\"event\":\"get_string_desc\",\"idx\":%u,\"wLength\":%u,\"len\":%d}\n",
+					      desc_idx, w_length, ret);
 				break;
 			default:
-				cp_emit_event(cp, "{\"event\":\"get_desc_unknown\",\"type\":\"0x%02x\",\"idx\":%u,\"wLength\":%u}\n",
+				cp_emit_event(cp,
+					      "{\"event\":\"get_desc_unknown\",\"type\":\"0x%02x\",\"idx\":%u,\"wLength\":%u}\n",
 					      desc_type, desc_idx, w_length);
 				break;
 			}
@@ -356,13 +427,18 @@ static int cp_setup(struct usb_gadget *gadget, const struct usb_ctrlrequest *ctr
 
 		if (b_req == 0x53 && (type & USB_DIR_IN)) {
 			if (reply_53_byte >= 0 && w_length >= 1) {
+				u16 n = min_t(u16, w_length, 4);
+
+				memset(buf, 0, n);
 				buf[0] = (u8)reply_53_byte;
-				ret = 1;
+				ret = n;
 			} else if (reply_53_byte >= 0 && w_length == 0) {
 				ret = 0;
 			} else {
 				ret = -EOPNOTSUPP;
 			}
+		} else if (b_req == 0x40 && !(type & USB_DIR_IN) && w_length == 0) {
+			ret = ack_40 ? 0 : -EOPNOTSUPP;
 		} else if (b_req == 0x51) {
 			if (ack_51) {
 				if ((type & USB_DIR_IN) && w_length > 0) {
@@ -382,7 +458,7 @@ static int cp_setup(struct usb_gadget *gadget, const struct usb_ctrlrequest *ctr
 				ret = -EOPNOTSUPP;
 			}
 		} else {
-			/* Log any other vendor request (e.g., 0x52, 0x40, etc.) */
+			/* Log any other vendor request (e.g., 0x52, etc.) */
 			if (!(type & USB_DIR_IN) && w_length > 0) {
 				cp->pending_vendor_out = true;
 				cp->last_vendor_req = b_req;
@@ -443,6 +519,8 @@ static void cp_resume(struct usb_gadget *gadget)
 static int cp_bind(struct usb_gadget *gadget, struct usb_gadget_driver *driver)
 {
 	struct cp_dev *cp = g_cp;
+	u8 ncfg = (single_config_idx >= 0 && single_config_idx < ARRAY_SIZE(cp_configs))
+		  ? 1 : ARRAY_SIZE(cp_configs);
 
 	if (!cp)
 		return -ENODEV;
@@ -462,11 +540,13 @@ static int cp_bind(struct usb_gadget *gadget, struct usb_gadget_driver *driver)
 	cp_device_desc.idVendor = cpu_to_le16(vid);
 	cp_device_desc.idProduct = cpu_to_le16(pid);
 	cp_device_desc.bcdDevice = cpu_to_le16(bcd_device);
+	cp_device_desc.bNumConfigurations = ncfg;
+	cp_qual_desc.bNumConfigurations = ncfg;
 	cp->bound = true;
 
 	cp_emit_event(cp,
-		      "{\"event\":\"bound\",\"udc\":\"%s\",\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"ack_51\":%d}\n",
-		      gadget->name, vid, pid, ack_51);
+		      "{\"event\":\"bound\",\"udc\":\"%s\",\"vid\":\"0x%04x\",\"pid\":\"0x%04x\",\"ncfg\":%u,\"ack_51\":%d,\"reply_53\":%d}\n",
+		      gadget->name, vid, pid, ncfg, ack_51, reply_53_byte);
 	return 0;
 }
 
@@ -577,8 +657,8 @@ static int __init cp_init(void)
 		goto err_misc;
 	}
 
-	pr_info(DRIVER_NAME ": loaded (udc=%s vid=0x%04x pid=0x%04x ack_51=%d)\n",
-		udc_name, vid, pid, ack_51);
+	pr_info(DRIVER_NAME ": loaded (udc=%s vid=0x%04x pid=0x%04x ack_51=%d reply_53=%d)\n",
+		udc_name, vid, pid, ack_51, reply_53_byte);
 	return 0;
 
 err_misc:
@@ -602,5 +682,5 @@ module_init(cp_init);
 module_exit(cp_exit);
 
 MODULE_AUTHOR("carplay-usb-bridge");
-MODULE_DESCRIPTION("Minimal USB Gadget driver for wired CarPlay M1/M2 EP0 capture");
+MODULE_DESCRIPTION("Multi-config iPhone USB Gadget driver for wired CarPlay M1/M2 EP0 capture");
 MODULE_LICENSE("GPL");
