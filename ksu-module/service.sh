@@ -12,6 +12,22 @@ if [ -x "$MODDIR/bin/carplay-usbd" ]; then
   chmod 0755 "$MODDIR/bin/carplay-usbd"
 fi
 
+# Sync bundled binaries and helper scripts to /data/local/tmp so HyperCar's
+# one-tap button works out of the box even after clearing /data/local/tmp.
+if [ -d "$MODDIR/scripts" ]; then
+  for f in "$MODDIR"/scripts/*.sh; do
+    [ -f "$f" ] || continue
+    base="${f##*/}"
+    cp -f "$f" "/data/local/tmp/$base" && chmod 0755 "/data/local/tmp/$base"
+  done
+fi
+if [ -f "$MODDIR/bin/carplay-usbd" ]; then
+  cp -f "$MODDIR/bin/carplay-usbd" /data/local/tmp/carplay-usbd && chmod 0755 /data/local/tmp/carplay-usbd
+fi
+if [ -f "$MODDIR/modules/carplay_gadget.ko" ]; then
+  cp -f "$MODDIR/modules/carplay_gadget.ko" /data/local/tmp/carplay_gadget.ko && chmod 0644 /data/local/tmp/carplay_gadget.ko
+fi
+
 # Allow untrusted_app_34 (hypercar-wired) to use SCM_RIGHTS sockets from ksu daemon.
 KSUD=$(which ksud 2>/dev/null || echo /data/adb/ksu/bin/ksud)
 if [ -x "$KSUD" ]; then

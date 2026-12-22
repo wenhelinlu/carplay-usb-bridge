@@ -387,9 +387,14 @@ jobs:
 
       - name: Assemble & inspect KSU module zip
         run: |
-          mkdir -p ksu-pkg/modules
+          mkdir -p ksu-pkg/modules ksu-pkg/scripts
           cp -r ksu-module/* ksu-pkg/
-          chmod 0755 ksu-pkg/bin/carplay-usbd ksu-pkg/service.sh ksu-pkg/uninstall.sh
+          for s in tools/m4-start.sh tools/m4-stop.sh tools/m4-diag.sh tools/m2-restore.sh; do
+            if [ -f "$s" ]; then
+              cp "$s" ksu-pkg/scripts/
+            fi
+          done
+          chmod 0755 ksu-pkg/bin/carplay-usbd ksu-pkg/service.sh ksu-pkg/uninstall.sh ksu-pkg/scripts/*.sh
           KO_FILE="$(find kmod-out -name '*.ko' | head -n 1)"
           if [ -z "$KO_FILE" ]; then
             echo "ERROR: no .ko found in downloaded artifacts; listing:"
