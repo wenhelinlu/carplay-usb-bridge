@@ -105,17 +105,33 @@ pub fn switch_role_host() -> io::Result<&'static str> {
 
 /// Unloads `carplay_gadget.ko` if present so `dwc3_msm`'s `entry_dwc3_gadget_pullup`
 /// kretprobe cannot dereference a stale state pointer during `HOST -> NONE` transitions.
-pub fn unload_gadget_module() {
-    if Path::new("/sys/module/carplay_gadget").exists() {
+/// Returns `true` when `/sys/module/carplay_gadget` is absent after cleanup.
+pub fn unload_gadget_module() -> bool {
+    if !Path::new("/sys/module/carplay_gadget").exists() {
+        return true;
+    }
+    for _ in 0..15 {
         let _ = std::process::Command::new("rmmod")
             .arg("carplay_gadget")
             .status();
+        if !Path::new("/sys/module/carplay_gadget").exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    !Path::new("/sys/module/carplay_gadget").exists()
 }
 
 /// Restores USB role and Android's default USB config (e.g. `adb`).
+/// Refuses to write `role=none` if `carplay_gadget` is still loaded, preventing a
+/// `dwc3_msm_notify_event+0x7dc` NULL dereference panic.
 pub fn restore_default_usb(prev_config: &str, udc: &str) -> io::Result<()> {
-    unload_gadget_module();
+    if !unload_gadget_module() {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "refusing role=none while carplay_gadget is still loaded",
+        ));
+    }
     if Path::new(SSUSB_ROLE_PATH).exists() {
         let _ = write_node(SSUSB_ROLE_PATH, "none");
     }

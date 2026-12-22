@@ -2,8 +2,6 @@
 
 use std::io;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader};
-#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -169,42 +167,72 @@ fn spawn_session_workers(
             let Ok(file) = std::fs::File::open("/dev/carplay_gadget") else {
                 return;
             };
-            let reader = BufReader::new(file);
-            for line in reader.lines() {
-                if stop.load(Ordering::Relaxed) {
+            let fd = file.as_raw_fd();
+            let mut pending = String::new();
+            let mut chunk = [0u8; 512];
+            let mut switched_to_host = false;
+
+            while !stop.load(Ordering::Relaxed) && !switched_to_host {
+                let mut pfd = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let pr = unsafe { libc::poll(&mut pfd, 1, 100) };
+                if pr <= 0 {
+                    continue;
+                }
+                let n = unsafe {
+                    libc::read(fd, chunk.as_mut_ptr() as *mut libc::c_void, chunk.len())
+                };
+                if n <= 0 {
                     break;
                 }
-                let Ok(line) = line else {
-                    break;
-                };
-                {
-                    let _g = send_lock.lock().unwrap();
-                    if ipc::send_frame_with_fd(
-                        client.as_raw_fd(),
-                        &Frame::new(msg::EP0_VENDOR_EVENT, line.as_bytes()),
-                        None,
-                    )
-                    .is_err()
+                pending.push_str(&String::from_utf8_lossy(&chunk[..n as usize]));
+                while let Some(pos) = pending.find('\n') {
+                    let line: String = pending.drain(..=pos).collect();
+                    let line = line.trim_end_matches(&['\r', '\n'][..]);
+                    if line.is_empty() {
+                        continue;
+                    }
                     {
+                        let _g = send_lock.lock().unwrap();
+                        if ipc::send_frame_with_fd(
+                            client.as_raw_fd(),
+                            &Frame::new(msg::EP0_VENDOR_EVENT, line.as_bytes()),
+                            None,
+                        )
+                        .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    if !observe_only && line.contains("\"event\":\"role_switch_req\"") {
+                        switched_to_host = true;
                         break;
                     }
                 }
-                if !observe_only && line.contains("\"event\":\"role_switch_req\"") {
-                    // Let the car finish the EP0 0x51 status stage before pulling D+ down.
-                    thread::sleep(Duration::from_millis(200));
-                    let detail = match configfs::switch_role_host() {
-                        Ok(node) => {
-                            // Unload carplay_gadget after entering HOST to prevent
-                            // dwc3_msm_notify_event+0x7dc panic on subsequent HOST->NONE.
-                            thread::sleep(Duration::from_millis(150));
-                            configfs::unload_gadget_module();
-                            format!("switched role=host via {node} (gadget unloaded)")
-                        }
-                        Err(e) => format!("role switch failed: {e}"),
-                    };
-                    let sess = session.lock().unwrap();
-                    send_state(&client, &send_lock, "role_switching", &detail, &sess);
-                }
+            }
+
+            // CRITICAL: close /dev/carplay_gadget FD BEFORE rmmod / HOST->NONE.
+            drop(file);
+
+            if switched_to_host {
+                // Let the car finish the EP0 0x51 status stage before pulling D+ down.
+                thread::sleep(Duration::from_millis(200));
+                let detail = match configfs::switch_role_host() {
+                    Ok(node) => {
+                        // Unload carplay_gadget right after entering HOST so a later
+                        // HOST->NONE or cable yank cannot panic in dwc3_msm_notify_event.
+                        thread::sleep(Duration::from_millis(150));
+                        let unloaded = configfs::unload_gadget_module();
+                        eprintln!("role=host via {node}; carplay_gadget unloaded={unloaded}");
+                        format!("switched role=host via {node} (gadget unloaded={unloaded})")
+                    }
+                    Err(e) => format!("role switch failed: {e}"),
+                };
+                let sess = session.lock().unwrap();
+                send_state(&client, &send_lock, "role_switching", &detail, &sess);
             }
         });
     }
