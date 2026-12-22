@@ -174,6 +174,101 @@ fn build_sockaddr(
     }
 }
 
+/// Extracts the routing table ID for `fe80::/64 dev <ifname> table <id>` from `ip -6 route show table all`.
+pub fn parse_route_table_for_ifname(routes: &str, ifname: &str) -> Option<String> {
+    let dev_tok = format!("dev {ifname} ");
+    for line in routes.lines() {
+        if !line.starts_with("fe80::/64 ") || !line.contains(&dev_tok) {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        while let Some(tok) = parts.next() {
+            if tok == "table" {
+                if let Some(tbl) = parts.next() {
+                    if tbl != "local" && tbl != "main" {
+                        return Some(tbl.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extracts the first `fe80::` link-local neighbor from `ip -6 neigh show dev <ifname>`.
+pub fn parse_peer_ipv6_from_neigh(neigh: &str, ifname: &str) -> Option<String> {
+    for line in neigh.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(ip) = parts.next() else { continue };
+        let lower = ip.to_ascii_lowercase();
+        if !lower.starts_with("fe80:") {
+            continue;
+        }
+        // Skip FAILED / INCOMPLETE entries that haven't resolved an L2 neighbor.
+        if line.contains("FAILED") || line.contains("INCOMPLETE") {
+            continue;
+        }
+        return Some(format!("{ip}%{ifname}"));
+    }
+    None
+}
+
+/// Ensures Android's policy routing forwards `oif <ifname>` lookups to the USB NCM table.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn ensure_ipv6_policy_route(ifname: &str) {
+    use std::process::Command;
+
+    if ifname.is_empty() {
+        return;
+    }
+    let Ok(out) = Command::new("ip")
+        .args(["-6", "route", "show", "table", "all"])
+        .output()
+    else {
+        return;
+    };
+    let routes = String::from_utf8_lossy(&out.stdout);
+    let Some(table) = parse_route_table_for_ifname(&routes, ifname) else {
+        return;
+    };
+
+    if let Ok(rule_out) = Command::new("ip").args(["-6", "rule", "show"]).output() {
+        let rules = String::from_utf8_lossy(&rule_out.stdout);
+        let marker = format!("oif {ifname} lookup {table}");
+        if rules.contains(&marker) {
+            return;
+        }
+    }
+
+    let _ = Command::new("ip")
+        .args(["-6", "rule", "add", "oif", ifname, "lookup", &table, "pref", "10500"])
+        .status();
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn ensure_ipv6_policy_route(_ifname: &str) {}
+
+/// Finds the car head unit's link-local IPv6 neighbor on `ifname` (`fe80::...%usb0`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn find_peer_ipv6(ifname: &str) -> Option<String> {
+    use std::process::Command;
+
+    if ifname.is_empty() {
+        return None;
+    }
+    let out = Command::new("ip")
+        .args(["-6", "neigh", "show", "dev", ifname])
+        .output()
+        .ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout);
+    parse_peer_ipv6_from_neigh(&txt, ifname)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn find_peer_ipv6(_ifname: &str) -> Option<String> {
+    None
+}
+
 /// Opens a connected TCP FD bound to `ifname` via `SO_BINDTODEVICE` with a connect timeout.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn open_tcp_bound(host: &str, port: u16, ifname: &str, timeout_ms: u32) -> io::Result<i32> {
@@ -197,6 +292,9 @@ pub fn open_tcp_bound(host: &str, port: u16, ifname: &str, timeout_ms: u32) -> i
     }
 
     if !bind_if.is_empty() {
+        if ip.is_ipv6() {
+            ensure_ipv6_policy_route(bind_if);
+        }
         if let Err(e) = bind_socket_to_device(fd, bind_if) {
             unsafe { libc::close(fd) };
             return Err(e);
@@ -284,6 +382,9 @@ pub fn open_udp_bound(host: &str, port: u16, ifname: &str) -> io::Result<i32> {
     }
 
     if !bind_if.is_empty() {
+        if ip.is_ipv6() {
+            ensure_ipv6_policy_route(bind_if);
+        }
         if let Err(e) = bind_socket_to_device(fd, bind_if) {
             unsafe { libc::close(fd) };
             return Err(e);
@@ -343,5 +444,25 @@ fe80000000000000aabbccfffe112233 08 40 20 80 eth0
         let (ip, scope) = split_scoped_host("fe80::1%usb0").unwrap();
         assert!(ip.is_ipv6());
         assert_eq!(scope.as_deref(), Some("usb0"));
+    }
+
+    #[test]
+    fn parses_route_table_and_peer_neigh() {
+        let routes = "\
+fe80::/64 dev usb0 table 1031 proto kernel metric 256 pref medium
+local fe80::1 dev usb0 table local proto kernel metric 0 pref medium
+";
+        assert_eq!(
+            parse_route_table_for_ifname(routes, "usb0").as_deref(),
+            Some("1031")
+        );
+        let neigh = "\
+fe80::dead INCOMPLETE
+fe80::a0c6:beff:feb6:c267 lladdr a2:c6:be:b6:c2:67 STALE
+";
+        assert_eq!(
+            parse_peer_ipv6_from_neigh(neigh, "usb0").as_deref(),
+            Some("fe80::a0c6:beff:feb6:c267%usb0")
+        );
     }
 }

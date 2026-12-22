@@ -241,14 +241,15 @@ fn spawn_session_workers(
     thread::spawn(move || {
         let mut iap2_started = false;
         while !stop.load(Ordering::Relaxed) {
-            // Track CDC NCM network interface & fe80:: address
+            // Track CDC NCM network interface, policy route, and car peer fe80:: address
             let ifaces = net::list_usb_ifaces();
             if let Some(iface) = ifaces.first() {
+                net::ensure_ipv6_policy_route(&iface.name);
+                let peer_v6 = net::find_peer_ipv6(&iface.name).unwrap_or_default();
                 let mut sess = session.lock().unwrap();
-                let new_v6 = iface.ipv6_link_local.first().cloned().unwrap_or_default();
-                if sess.ncm_ifname != iface.name || sess.car_ipv6 != new_v6 {
+                if sess.ncm_ifname != iface.name || sess.car_ipv6 != peer_v6 {
                     sess.ncm_ifname = iface.name.clone();
-                    sess.car_ipv6 = new_v6;
+                    sess.car_ipv6 = peer_v6;
                     let st = if sess.iap2.is_some() {
                         "connected"
                     } else {
