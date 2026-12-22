@@ -11,6 +11,7 @@ LOG="${LOG:-/data/local/tmp/m4_daemon.log}"
 PROFILE="${PROFILE:-generic}"
 MODE="${MODE:-test}"
 AUDIO="${AUDIO:-false}"
+TONE="${TONE:-false}"
 ACK_51="${ACK_51:-1}"
 
 [ -f "$KO" ] || { echo "ERROR: missing $KO" >&2; exit 1; }
@@ -36,6 +37,7 @@ if lsmod | grep -q '^carplay_gadget '; then
   rmmod carplay_gadget || true
 fi
 rm -f "$SOCK" "$LOG"
+ip -6 rule del pref 10500 2>/dev/null || true
 logcat -c
 
 echo "[m4] unbinding g1 and loading $KO (ack_51=$ACK_51)..."
@@ -54,14 +56,15 @@ done
 chown "$APP_UID:$APP_GID" "$SOCK"
 chcon "$APP_CTX" "$SOCK" 2>/dev/null || true
 
-echo "[m4] triggering HyperCar wired session (profile=$PROFILE mode=$MODE audio=$AUDIO)..."
+echo "[m4] triggering HyperCar wired session (profile=$PROFILE mode=$MODE audio=$AUDIO tone=$TONE)..."
 am broadcast -n io.github.hypercar/.wired.WiredUsbReceiver \
   -a io.github.hypercar.START_WIRED_USB \
   --es socket_path "$SOCK" \
   --ez observe_only false \
   --es profile "$PROFILE" \
   --es mode "$MODE" \
-  --ez audio "$AUDIO"
+  --ez audio "$AUDIO" \
+  --ez tone "$TONE"
 
 echo "[m4] ready! Monitor with: logcat -s HyperCarWired"
-echo "[m4] SAFETY: run 'sh /data/local/tmp/m2-restore.sh' BEFORE unplugging USB cable!"
+echo "[m4] SAFETY: run 'sh /data/local/tmp/m4-stop.sh' BEFORE unplugging USB cable!"
