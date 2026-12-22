@@ -18,6 +18,14 @@ APP_UID=$(stat -c '%u' /data/data/io.github.hypercar)
 APP_GID=$(stat -c '%g' /data/data/io.github.hypercar)
 APP_CTX=$(ls -Zd /data/data/io.github.hypercar/cache | awk '{print $1}')
 
+# Ensure live SELinux allows untrusted_app_34 to use SCM_RIGHTS sockets from ksu daemon.
+KSUD=$(which ksud 2>/dev/null || echo /data/adb/ksu/bin/ksud)
+if [ -x "$KSUD" ]; then
+  "$KSUD" sepolicy patch "allow untrusted_app_34 ksu tcp_socket { read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
+  "$KSUD" sepolicy patch "allow untrusted_app_34 ksu udp_socket { read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
+  "$KSUD" sepolicy patch "allow untrusted_app_34 ksu unix_stream_socket { read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
+fi
+
 echo "[m4] cleaning previous session..."
 am broadcast -n io.github.hypercar/.wired.WiredUsbReceiver -a io.github.hypercar.STOP_WIRED_USB >/dev/null 2>&1 || true
 pkill -f "carplay-usbd watch-gadget" 2>/dev/null || true
