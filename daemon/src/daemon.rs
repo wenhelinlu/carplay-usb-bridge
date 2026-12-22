@@ -190,8 +190,16 @@ fn spawn_session_workers(
                     }
                 }
                 if !observe_only && line.contains("\"event\":\"role_switch_req\"") {
+                    // Let the car finish the EP0 0x51 status stage before pulling D+ down.
+                    thread::sleep(Duration::from_millis(200));
                     let detail = match configfs::switch_role_host() {
-                        Ok(node) => format!("switched role=host via {node}"),
+                        Ok(node) => {
+                            // Unload carplay_gadget after entering HOST to prevent
+                            // dwc3_msm_notify_event+0x7dc panic on subsequent HOST->NONE.
+                            thread::sleep(Duration::from_millis(150));
+                            configfs::unload_gadget_module();
+                            format!("switched role=host via {node} (gadget unloaded)")
+                        }
                         Err(e) => format!("role switch failed: {e}"),
                     };
                     let sess = session.lock().unwrap();
@@ -249,6 +257,11 @@ fn spawn_session_workers(
                                 while !stop_rx.load(Ordering::Relaxed) {
                                     match dev.read_bulk(&mut buf, 500) {
                                         Ok(n) if n > 0 => {
+                                            let preview: Vec<String> = buf[..n.min(32)]
+                                                .iter()
+                                                .map(|b| format!("{b:02x}"))
+                                                .collect();
+                                            eprintln!("iAP2 RX ({n}B): {}", preview.join(" "));
                                             let _g = send_lock_rx.lock().unwrap();
                                             if ipc::send_frame_with_fd(
                                                 client_rx.as_raw_fd(),
@@ -369,6 +382,11 @@ fn handle_client(stream: UnixStream) {
             msg::IAP2_TX => {
                 let dev = session.lock().unwrap().iap2.clone();
                 if let Some(dev) = dev {
+                    let preview: Vec<String> = frame.payload[..frame.payload.len().min(32)]
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    eprintln!("iAP2 TX ({}B): {}", frame.payload.len(), preview.join(" "));
                     if let Err(e) = dev.write_bulk(&frame.payload, 1000) {
                         let sess = session.lock().unwrap();
                         send_state(

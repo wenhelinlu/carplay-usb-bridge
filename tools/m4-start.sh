@@ -1,0 +1,55 @@
+#!/system/bin/sh
+# One-command M4 end-to-end wired CarPlay launcher for Redmi K90 Pro Max (myron).
+# Always keep wireless ADB enabled!
+# SAFETY: Before unplugging the USB cable in HOST mode, ALWAYS run m4-stop.sh / m2-restore.sh!
+set -eu
+
+KO="${KO:-/data/local/tmp/carplay_gadget.ko}"
+DAEMON="${DAEMON:-/data/local/tmp/carplay-usbd}"
+SOCK="${SOCK:-/data/data/io.github.hypercar/cache/carplay_usb.sock}"
+LOG="${LOG:-/data/local/tmp/m4_daemon.log}"
+PROFILE="${PROFILE:-generic}"
+ACK_51="${ACK_51:-1}"
+
+[ -f "$KO" ] || { echo "ERROR: missing $KO" >&2; exit 1; }
+[ -x "$DAEMON" ] || { echo "ERROR: missing executable $DAEMON" >&2; exit 1; }
+
+APP_UID=$(stat -c '%u' /data/data/io.github.hypercar)
+APP_GID=$(stat -c '%g' /data/data/io.github.hypercar)
+APP_CTX=$(ls -Zd /data/data/io.github.hypercar/cache | awk '{print $1}')
+
+echo "[m4] cleaning previous session..."
+am broadcast -n io.github.hypercar/.wired.WiredUsbReceiver -a io.github.hypercar.STOP_WIRED_USB >/dev/null 2>&1 || true
+pkill -f "carplay-usbd watch-gadget" 2>/dev/null || true
+pkill -f "carplay-usbd daemon" 2>/dev/null || true
+if lsmod | grep -q '^carplay_gadget '; then
+  rmmod carplay_gadget || true
+fi
+rm -f "$SOCK" "$LOG"
+logcat -c
+
+echo "[m4] unbinding g1 and loading $KO (ack_51=$ACK_51)..."
+setprop sys.usb.config none || true
+echo "none" > /config/usb_gadget/g1/UDC 2>/dev/null || true
+insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51"
+
+echo "[m4] starting carplay-usbd daemon on $SOCK..."
+nohup "$DAEMON" daemon "$SOCK" > "$LOG" 2>&1 </dev/null &
+i=0
+while [ ! -S "$SOCK" ] && [ "$i" -lt 20 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+[ -S "$SOCK" ] || { echo "ERROR: socket $SOCK did not appear" >&2; cat "$LOG"; exit 1; }
+chown "$APP_UID:$APP_GID" "$SOCK"
+chcon "$APP_CTX" "$SOCK" 2>/dev/null || true
+
+echo "[m4] triggering HyperCar wired session (profile=$PROFILE)..."
+am broadcast -n io.github.hypercar/.wired.WiredUsbReceiver \
+  -a io.github.hypercar.START_WIRED_USB \
+  --es socket_path "$SOCK" \
+  --ez observe_only false \
+  --es profile "$PROFILE"
+
+echo "[m4] ready! Monitor with: logcat -s HyperCarWired"
+echo "[m4] SAFETY: run 'sh /data/local/tmp/m2-restore.sh' BEFORE unplugging USB cable!"

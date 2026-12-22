@@ -13,6 +13,7 @@ echo "[restore] resetting DWC3 role/mode to none..."
   echo none > /sys/class/usb_role/a600000.ssusb-role-switch/role 2>/dev/null || true
 [ -w /sys/devices/platform/soc/a600000.ssusb/mode ] && \
   echo none > /sys/devices/platform/soc/a600000.ssusb/mode 2>/dev/null || true
+sleep 1
 
 echo "[restore] rebinding ConfigFS g1 to a600000.dwc3..."
 if [ -w /config/usb_gadget/g1/UDC ]; then
