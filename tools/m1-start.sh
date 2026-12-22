@@ -11,6 +11,7 @@ DAEMON="${DAEMON:-/data/local/tmp/carplay-usbd}"
 LOG="${LOG:-/data/local/tmp/m1_events.jsonl}"
 ACK_51="${ACK_51:-0}"
 AUTO_SWITCH="${AUTO_SWITCH:-0}"
+EXTRA_PARAMS="${EXTRA_PARAMS:-}"
 
 [ -f "$KO" ] || { echo "ERROR: missing $KO" >&2; exit 1; }
 [ -x "$DAEMON" ] || { echo "ERROR: missing executable $DAEMON" >&2; exit 1; }
@@ -24,10 +25,10 @@ rm -f "$LOG"
 
 echo "[m1] unbinding ConfigFS g1 (writing 'none' to g1/UDC)..."
 setprop sys.usb.config none || true
-echo "none" > /config/usb_gadget/g1/UDC
+echo "none" > /config/usb_gadget/g1/UDC 2>/dev/null || true
 
-echo "[m1] loading $KO (ack_51=$ACK_51)..."
-insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51"
+echo "[m1] loading $KO (ack_51=$ACK_51 $EXTRA_PARAMS)..."
+insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51" $EXTRA_PARAMS
 
 WATCH_ARGS=""
 if [ "$AUTO_SWITCH" = "1" ]; then
