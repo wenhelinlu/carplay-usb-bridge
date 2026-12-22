@@ -7,7 +7,9 @@ set -eu
 KO="${KO:-/data/local/tmp/carplay_gadget.ko}"
 DAEMON="${DAEMON:-/data/local/tmp/carplay-usbd}"
 SOCK="${SOCK:-/data/data/io.github.hypercar/cache/carplay_usb.sock}"
+AUDIO_SOCK="${AUDIO_SOCK:-/data/data/io.github.hypercar/cache/carplay_audio.sock}"
 LOG="${LOG:-/data/local/tmp/m4_daemon.log}"
+AUDIO_LOG="${AUDIO_LOG:-/data/local/tmp/m4_audio.log}"
 PROFILE="${PROFILE:-generic}"
 MODE="${MODE:-test}"
 AUDIO="${AUDIO:-false}"
@@ -26,17 +28,18 @@ KSUD=$(which ksud 2>/dev/null || echo /data/adb/ksu/bin/ksud)
 if [ -x "$KSUD" ]; then
   "$KSUD" sepolicy patch "allow untrusted_app_34 ksu tcp_socket { read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
   "$KSUD" sepolicy patch "allow untrusted_app_34 ksu udp_socket { read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
-  "$KSUD" sepolicy patch "allow untrusted_app_34 ksu unix_stream_socket { read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
+  "$KSUD" sepolicy patch "allow untrusted_app_34 ksu unix_stream_socket { connectto read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
 fi
 
 echo "[m4] cleaning previous session..."
 am broadcast -n io.github.hypercar/.wired.WiredUsbReceiver -a io.github.hypercar.STOP_WIRED_USB >/dev/null 2>&1 || true
 pkill -f "carplay-usbd watch-gadget" 2>/dev/null || true
 pkill -f "carplay-usbd daemon" 2>/dev/null || true
+pkill -f "WiredAudioHelper" 2>/dev/null || true
 if lsmod | grep -q '^carplay_gadget '; then
   rmmod carplay_gadget || true
 fi
-rm -f "$SOCK" "$LOG"
+rm -f "$SOCK" "$AUDIO_SOCK" "$LOG" "$AUDIO_LOG"
 ip -6 rule del pref 10500 2>/dev/null || true
 logcat -c
 
@@ -55,6 +58,28 @@ done
 [ -S "$SOCK" ] || { echo "ERROR: socket $SOCK did not appear" >&2; cat "$LOG"; exit 1; }
 chown "$APP_UID:$APP_GID" "$SOCK"
 chcon "$APP_CTX" "$SOCK" 2>/dev/null || true
+
+if [ "$AUDIO" = "true" ] && [ "$TONE" != "true" ]; then
+  APK_PATH=$(pm path io.github.hypercar 2>/dev/null | head -n 1 | sed 's/^package://')
+  if [ -n "$APK_PATH" ]; then
+    echo "[m4] starting WiredAudioHelper (REMOTE_SUBMIX, zero-Shizuku) on $AUDIO_SOCK..."
+    su 2000 -c "CLASSPATH='$APK_PATH' nohup app_process64 / io.github.hypercar.wired.WiredAudioHelper '$AUDIO_SOCK' > '$AUDIO_LOG' 2>&1 </dev/null &"
+    j=0
+    while [ ! -S "$AUDIO_SOCK" ] && [ "$j" -lt 25 ]; do
+      sleep 0.1
+      j=$((j + 1))
+    done
+    if [ -S "$AUDIO_SOCK" ]; then
+      chown "$APP_UID:$APP_GID" "$AUDIO_SOCK"
+      chcon "$APP_CTX" "$AUDIO_SOCK" 2>/dev/null || true
+      echo "[m4] WiredAudioHelper ready on $AUDIO_SOCK"
+    else
+      echo "[m4] WARNING: $AUDIO_SOCK did not appear; check $AUDIO_LOG"
+    fi
+  else
+    echo "[m4] WARNING: could not locate io.github.hypercar APK for WiredAudioHelper"
+  fi
+fi
 
 if ! pidof io.github.hypercar >/dev/null 2>&1; then
   echo "[m4] waking io.github.hypercar (HyperOS drops broadcasts to cold apps)..."
