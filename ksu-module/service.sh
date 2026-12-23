@@ -37,6 +37,18 @@ if [ -x "$KSUD" ]; then
 fi
 
 # Opt-in hands-free BT+USB auto start/stop watcher (disabled unless flag file exists).
+BASE_DESC="Root USB gadget and role-switch bridge for wired CarPlay (SM8850 / Android 17). Tap Action to toggle."
+PROP="$MODDIR/module.prop"
+set_prop_status() {
+  [ -f "$PROP" ] || return 0
+  if grep -q '^description=' "$PROP"; then
+    sed -i "s|^description=.*|description=$1 | ${BASE_DESC}|" "$PROP"
+  fi
+}
+
 if [ -f /data/local/tmp/carplay_autostart.enabled ] && [ -x /data/local/tmp/wired-auto-watch.sh ]; then
   nohup sh /data/local/tmp/wired-auto-watch.sh >/dev/null 2>&1 </dev/null &
+  set_prop_status "🟢 自动拉起: 已开启"
+else
+  set_prop_status "🔴 自动拉起: 已关闭"
 fi
