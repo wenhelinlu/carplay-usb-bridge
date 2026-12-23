@@ -6,14 +6,16 @@ set -u
 echo "[restore] unloading carplay_gadget (if loaded)..."
 if lsmod | grep -q '^carplay_gadget '; then
   rmmod carplay_gadget || echo "[restore] warning: rmmod failed"
+  sleep 0.5
 fi
 
-echo "[restore] resetting DWC3 role/mode to none..."
-[ -w /sys/class/usb_role/a600000.ssusb-role-switch/role ] && \
+echo "[restore] resetting DWC3 role to none..."
+if [ -w /sys/class/usb_role/a600000.ssusb-role-switch/role ]; then
   echo none > /sys/class/usb_role/a600000.ssusb-role-switch/role 2>/dev/null || true
-[ -w /sys/devices/platform/soc/a600000.ssusb/mode ] && \
+elif [ -w /sys/devices/platform/soc/a600000.ssusb/mode ]; then
   echo none > /sys/devices/platform/soc/a600000.ssusb/mode 2>/dev/null || true
-sleep 1
+fi
+sleep 1.5
 
 echo "[restore] rebinding ConfigFS g1 to a600000.dwc3..."
 if [ -w /config/usb_gadget/g1/UDC ]; then
