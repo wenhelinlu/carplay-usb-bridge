@@ -35,3 +35,8 @@ if [ -x "$KSUD" ]; then
   "$KSUD" sepolicy patch "allow untrusted_app_34 ksu udp_socket { read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
   "$KSUD" sepolicy patch "allow untrusted_app_34 ksu unix_stream_socket { connectto read write getattr getopt setopt shutdown ioctl }" >/dev/null 2>&1 || true
 fi
+
+# Opt-in hands-free BT+USB auto start/stop watcher (disabled unless flag file exists).
+if [ -f /data/local/tmp/carplay_autostart.enabled ] && [ -x /data/local/tmp/wired-auto-watch.sh ]; then
+  nohup sh /data/local/tmp/wired-auto-watch.sh >/dev/null 2>&1 </dev/null &
+fi

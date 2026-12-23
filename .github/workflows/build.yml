@@ -389,7 +389,7 @@ jobs:
         run: |
           mkdir -p ksu-pkg/modules ksu-pkg/scripts
           cp -r ksu-module/* ksu-pkg/
-          for s in tools/m4-start.sh tools/m4-stop.sh tools/m4-diag.sh tools/m2-restore.sh; do
+          for s in tools/m4-start.sh tools/m4-stop.sh tools/m4-diag.sh tools/m2-restore.sh tools/wired-auto-watch.sh; do
             if [ -f "$s" ]; then
               cp "$s" ksu-pkg/scripts/
             fi
