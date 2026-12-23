@@ -1,6 +1,6 @@
 id=carplay_usb_bridge
 name=CarPlay USB Bridge
-version=v0.1.2
-versionCode=3
+version=v0.1.3
+versionCode=4
 author=wenhelinlu
-description=Root USB gadget & role-switch bridge daemon for wired CarPlay (hypercar-wired) on SM8850 / Android 17.
+description=Root USB gadget & role-switch bridge daemon for wired CarPlay (hypercar-wired) on SM8850 / Android 17. Tap Action to toggle BT+USB auto-start watcher.

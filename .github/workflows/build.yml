@@ -394,7 +394,7 @@ jobs:
               cp "$s" ksu-pkg/scripts/
             fi
           done
-          chmod 0755 ksu-pkg/bin/carplay-usbd ksu-pkg/service.sh ksu-pkg/uninstall.sh ksu-pkg/scripts/*.sh
+          chmod 0755 ksu-pkg/bin/carplay-usbd ksu-pkg/service.sh ksu-pkg/uninstall.sh ksu-pkg/action.sh ksu-pkg/scripts/*.sh
           KO_FILE="$(find kmod-out -name '*.ko' | head -n 1)"
           if [ -z "$KO_FILE" ]; then
             echo "ERROR: no .ko found in downloaded artifacts; listing:"
