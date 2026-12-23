@@ -14,6 +14,7 @@ echo "[m4-stop] stopping carplay-usbd & audio helper..."
 pkill -f "carplay-usbd watch-gadget" 2>/dev/null || true
 pkill -f "carplay-usbd daemon" 2>/dev/null || true
 pkill -f "WiredAudioHelper" 2>/dev/null || true
+pkill -f "HyperCarWiredUI" 2>/dev/null || true
 sleep 0.3
 
 echo "[m4-stop] cleaning IPv6 policy route pref 10500..."

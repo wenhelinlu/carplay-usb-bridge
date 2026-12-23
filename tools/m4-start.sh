@@ -10,6 +10,7 @@ SOCK="${SOCK:-/data/data/io.github.hypercar/cache/carplay_usb.sock}"
 AUDIO_SOCK="${AUDIO_SOCK:-/data/data/io.github.hypercar/cache/carplay_audio.sock}"
 LOG="${LOG:-/data/local/tmp/m4_daemon.log}"
 AUDIO_LOG="${AUDIO_LOG:-/data/local/tmp/m4_audio.log}"
+APP_LOG="${APP_LOG:-/data/local/tmp/m4_app.log}"
 PROFILE="${PROFILE:-generic}"
 MODE="${MODE:-test}"
 AUDIO="${AUDIO:-false}"
@@ -36,12 +37,16 @@ am broadcast -n io.github.hypercar/.wired.WiredUsbReceiver -a io.github.hypercar
 pkill -f "carplay-usbd watch-gadget" 2>/dev/null || true
 pkill -f "carplay-usbd daemon" 2>/dev/null || true
 pkill -f "WiredAudioHelper" 2>/dev/null || true
+pkill -f "logcat.*m4_app.log" 2>/dev/null || true
+pkill -f "HyperCarWiredUI" 2>/dev/null || true
 if lsmod | grep -q '^carplay_gadget '; then
   rmmod carplay_gadget || true
 fi
-rm -f "$SOCK" "$AUDIO_SOCK" "$LOG" "$AUDIO_LOG"
+rm -f "$SOCK" "$AUDIO_SOCK" "$LOG" "$AUDIO_LOG" "$APP_LOG"
 ip -6 rule del pref 10500 2>/dev/null || true
 logcat -c
+# Persist key CarPlay/audio/bitrate logs across logcat rotation for post-drive diagnosis.
+nohup logcat -v time -s HyperCarWired HyperCarWiredUI HyperCarWiredShell > "$APP_LOG" 2>&1 </dev/null &
 
 echo "[m4] unbinding g1 and loading $KO (ack_51=$ACK_51)..."
 setprop sys.usb.config none || true
