@@ -12,13 +12,12 @@ BASE_DESC="Root USB gadget and role-switch bridge for wired CarPlay (SM8850 / An
 
 update_prop_status() {
   state_label="$1"
+  [ -f "$PROP" ] || PROP="/data/adb/modules/carplay_usb_bridge/module.prop"
   [ -f "$PROP" ] || return 0
-  new_desc="${state_label} | ${BASE_DESC}"
-  if grep -q '^description=' "$PROP"; then
-    sed -i "s|^description=.*|description=${new_desc}|" "$PROP"
-  else
-    printf '\ndescription=%s\n' "$new_desc" >> "$PROP"
-  fi
+  tmp="${PROP}.tmp.$$"
+  grep -v '^description=' "$PROP" > "$tmp" 2>/dev/null || true
+  printf 'description=%s | %s\n' "$state_label" "$BASE_DESC" >> "$tmp"
+  mv -f "$tmp" "$PROP" && chmod 0644 "$PROP"
 }
 
 # Ensure watcher script is deployed in /data/local/tmp

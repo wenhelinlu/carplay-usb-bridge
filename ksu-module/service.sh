@@ -40,10 +40,12 @@ fi
 BASE_DESC="Root USB gadget and role-switch bridge for wired CarPlay (SM8850 / Android 17). Tap Action to toggle."
 PROP="$MODDIR/module.prop"
 set_prop_status() {
+  [ -f "$PROP" ] || PROP="/data/adb/modules/carplay_usb_bridge/module.prop"
   [ -f "$PROP" ] || return 0
-  if grep -q '^description=' "$PROP"; then
-    sed -i "s|^description=.*|description=$1 | ${BASE_DESC}|" "$PROP"
-  fi
+  tmp="${PROP}.tmp.$$"
+  grep -v '^description=' "$PROP" > "$tmp" 2>/dev/null || true
+  printf 'description=%s | %s\n' "$1" "$BASE_DESC" >> "$tmp"
+  mv -f "$tmp" "$PROP" && chmod 0644 "$PROP"
 }
 
 if [ -f /data/local/tmp/carplay_autostart.enabled ] && [ -x /data/local/tmp/wired-auto-watch.sh ]; then
