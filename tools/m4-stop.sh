@@ -5,6 +5,14 @@ set -u
 
 SOCK="${SOCK:-/data/data/io.github.hypercar/cache/carplay_usb.sock}"
 AUDIO_SOCK="${AUDIO_SOCK:-/data/data/io.github.hypercar/cache/carplay_audio.sock}"
+LOCKDIR=/data/local/tmp/m4_stop.lock
+
+# Prevent concurrent stop races between App UI button and wired-auto-watch.sh.
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+  echo "[m4-stop] another stop is already running; skipping duplicate."
+  exit 0
+fi
+trap 'rmdir "$LOCKDIR" 2>/dev/null || true' EXIT INT TERM HUP
 
 echo "[m4-stop] stopping HyperCar wired session..."
 am broadcast -n io.github.hypercar/.wired.WiredUsbReceiver -a io.github.hypercar.STOP_WIRED_USB >/dev/null 2>&1 || true
