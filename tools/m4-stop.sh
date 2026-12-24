@@ -31,4 +31,19 @@ if lsmod | grep -q '^carplay_gadget '; then
   echo "[m4-stop] WARNING: carplay_gadget is STILL loaded — do NOT unplug cable yet!"
   exit 1
 fi
+
+# Restore phone orientation lock saved by m4-start.sh (if CarWith unlocked auto-rotation).
+ROT_FILE=/data/local/tmp/m4_saved_rot
+if [ -f "$ROT_FILE" ]; then
+  read -r SAVED_ACC SAVED_USR < "$ROT_FILE" 2>/dev/null || true
+  if [ "$SAVED_ACC" = "0" ] || [ "$SAVED_ACC" = "1" ]; then
+    settings put system accelerometer_rotation "$SAVED_ACC" 2>/dev/null || true
+    if [ -n "${SAVED_USR:-}" ] && [ "$SAVED_USR" != "null" ]; then
+      settings put system user_rotation "$SAVED_USR" 2>/dev/null || true
+    fi
+    echo "[m4-stop] restored rotation lock: accel=$SAVED_ACC user=${SAVED_USR:-0}"
+  fi
+  rm -f "$ROT_FILE"
+fi
+
 echo "[m4-stop] SAFE: carplay_gadget=UNLOADED, sys.usb.config=$(getprop sys.usb.config)"

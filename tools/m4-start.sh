@@ -48,9 +48,22 @@ logcat -c
 # Persist key CarPlay/audio/bitrate logs across logcat rotation for post-drive diagnosis.
 nohup logcat -v time -s HyperCarWired HyperCarWiredUI HyperCarWiredShell > "$APP_LOG" 2>&1 </dev/null &
 
-echo "[m4] unbinding g1 and loading $KO (ack_51=$ACK_51)..."
+# Save current phone orientation lock once so m4-stop.sh can restore it (CarWith may unlock it).
+ROT_FILE=/data/local/tmp/m4_saved_rot
+if [ ! -f "$ROT_FILE" ]; then
+  ACC_ROT=$(settings get system accelerometer_rotation 2>/dev/null || echo "")
+  USR_ROT=$(settings get system user_rotation 2>/dev/null || echo "")
+  if [ -n "$ACC_ROT" ] && [ "$ACC_ROT" != "null" ]; then
+    printf '%s %s\n' "$ACC_ROT" "${USR_ROT:-0}" > "$ROT_FILE"
+    echo "[m4] saved rotation lock: accel=$ACC_ROT user=${USR_ROT:-0}"
+  fi
+fi
+
+echo "[m4] unbinding g1 and performing soft-disconnect (1.2s) before loading $KO (ack_51=$ACK_51)..."
 setprop sys.usb.config none || true
 echo "none" > /config/usb_gadget/g1/UDC 2>/dev/null || true
+# Brief D+ pull-down window so an already-attached car USB host sees a clean virtual unplug/replug.
+sleep 1.2
 insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51"
 
 echo "[m4] starting carplay-usbd daemon on $SOCK..."
