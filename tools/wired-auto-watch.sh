@@ -104,6 +104,7 @@ do_stop() {
 last_stop=0
 starting_until=0
 offline_count=0
+saw_usb_online=0
 
 log "watcher started (pid $$)"
 
@@ -128,20 +129,27 @@ while true; do
         fi
 
         if usb_online; then
+            saw_usb_online=1
             offline_count=0
-        else
+        elif [ "$saw_usb_online" -eq 1 ]; then
             offline_count=$((offline_count + 1))
+        else
+            # Started manually before plugging in USB; keep waiting instead of stopping after 4s.
+            offline_count=0
         fi
 
-        if [ "$offline_count" -ge "$OFFLINE_CONFIRM" ]; then
+        if [ "$saw_usb_online" -eq 1 ] && [ "$offline_count" -ge "$OFFLINE_CONFIRM" ]; then
             do_stop
             offline_count=0
-        elif ! usb_online && daemon_disconnect; then
+            saw_usb_online=0
+        elif [ "$saw_usb_online" -eq 1 ] && ! usb_online && daemon_disconnect; then
             do_stop
             offline_count=0
+            saw_usb_online=0
         fi
     else
         offline_count=0
+        saw_usb_online=0
         since_stop=$((now - last_stop))
         if bt_connected && usb_online && [ "$since_stop" -ge "$COOLDOWN" ]; then
             do_start
