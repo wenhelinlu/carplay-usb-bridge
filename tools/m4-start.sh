@@ -59,11 +59,9 @@ if [ ! -f "$ROT_FILE" ]; then
   fi
 fi
 
-echo "[m4] unbinding g1 and performing soft-disconnect (1.2s) before loading $KO (ack_51=$ACK_51)..."
+echo "[m4] unbinding g1 and loading $KO (ack_51=$ACK_51)..."
 setprop sys.usb.config none || true
 echo "none" > /config/usb_gadget/g1/UDC 2>/dev/null || true
-# Brief D+ pull-down window so an already-attached car USB host sees a clean virtual unplug/replug.
-sleep 1.2
 insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51"
 
 echo "[m4] starting carplay-usbd daemon on $SOCK..."
