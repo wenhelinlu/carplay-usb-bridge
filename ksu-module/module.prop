@@ -1,6 +1,6 @@
 id=carplay_usb_bridge
 name=CarPlay USB Bridge
-version=v0.1.5
-versionCode=6
+version=v0.1.6
+versionCode=7
 author=wenhelinlu
 description=🔴 自动拉起: 已关闭 | Root USB gadget and role-switch bridge for wired CarPlay (SM8850 / Android 17). Tap Action to toggle.
