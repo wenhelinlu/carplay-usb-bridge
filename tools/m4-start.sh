@@ -96,9 +96,43 @@ while [ "$(getprop sys.usb.config)" != "none" ] && [ "$k" -lt 20 ]; do
   sleep 0.1
   k=$((k + 1))
 done
-echo "none" > /config/usb_gadget/g1/UDC 2>/dev/null || true
-sleep 0.8
-insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51"
+
+# Unbind g1 and immediately insmod carplay_gadget (no long sleep between unbind
+# and insmod, otherwise HyperOS init/adbd rebinds g1 to a600000.dwc3 first).
+# Verify /sys/class/udc/a600000.dwc3/function == carplay_gadget; retry up to 3x.
+UDC_FUNC=/sys/class/udc/a600000.dwc3/function
+bound=0
+attempt=0
+while [ "$attempt" -lt 3 ]; do
+  attempt=$((attempt + 1))
+  echo "none" > /config/usb_gadget/g1/UDC 2>/dev/null || echo "" > /config/usb_gadget/g1/UDC 2>/dev/null || true
+  insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51"
+  cur_fn=$(cat "$UDC_FUNC" 2>/dev/null || echo "")
+  if [ "$cur_fn" = "carplay_gadget" ]; then
+    bound=1
+    break
+  fi
+  echo "[m4] UDC still owned by '${cur_fn:-none}' after insmod (attempt $attempt/3); retrying..."
+  r=0
+  while lsmod | grep -q '^carplay_gadget ' && [ "$r" -lt 6 ]; do
+    rmmod carplay_gadget 2>/dev/null || true
+    if lsmod | grep -q '^carplay_gadget '; then
+      r=$((r + 1))
+      sleep 0.4
+    fi
+  done
+  if lsmod | grep -q '^carplay_gadget '; then
+    echo "ERROR: carplay_gadget stuck loaded during UDC retry — aborting safely!" >&2
+    exit 1
+  fi
+  setprop sys.usb.config none || true
+  sleep 0.2
+done
+if [ "$bound" != "1" ]; then
+  echo "ERROR: carplay_gadget failed to bind a600000.dwc3 (UDC function=$(cat "$UDC_FUNC" 2>/dev/null))" >&2
+  exit 1
+fi
+echo "[m4] UDC bound cleanly: $(cat "$UDC_FUNC" 2>/dev/null)"
 
 echo "[m4] starting carplay-usbd daemon on $SOCK..."
 nohup "$DAEMON" daemon "$SOCK" > "$LOG" 2>&1 </dev/null &
