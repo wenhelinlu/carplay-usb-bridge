@@ -40,7 +40,19 @@ pkill -f "WiredAudioHelper" 2>/dev/null || true
 pkill -f "logcat.*m4_app.log" 2>/dev/null || true
 pkill -f "HyperCarWiredUI" 2>/dev/null || true
 if lsmod | grep -q '^carplay_gadget '; then
-  rmmod carplay_gadget || true
+  i=0
+  while lsmod | grep -q '^carplay_gadget ' && [ "$i" -lt 6 ]; do
+    rmmod carplay_gadget 2>/dev/null || true
+    if lsmod | grep -q '^carplay_gadget '; then
+      i=$((i + 1))
+      echo "[m4] carplay_gadget still busy (retry $i/6)..."
+      sleep 0.4
+    fi
+  done
+  if lsmod | grep -q '^carplay_gadget '; then
+    echo "ERROR: carplay_gadget is STILL loaded — aborting to prevent dwc3_msm panic!" >&2
+    exit 1
+  fi
 fi
 rm -f "$SOCK" "$AUDIO_SOCK" "$LOG" "$AUDIO_LOG" "$APP_LOG"
 ip -6 rule del pref 10500 2>/dev/null || true
@@ -59,9 +71,33 @@ if [ ! -f "$ROT_FILE" ]; then
   fi
 fi
 
+# SAFETY: Never insmod carplay_gadget while dwc3_msm is still in/leaving HOST mode.
+# Fast HOST->NONE->insmod races hit a NULL dereference at +0x168 inside
+# dwc3_msm_notify_event() via entry_dwc3_gadget_pullup() kretprobe.
+ROLE_NODE=/sys/class/usb_role/a600000.ssusb-role-switch/role
+CUR_ROLE=$(cat "$ROLE_NODE" 2>/dev/null || echo "")
+if [ "$CUR_ROLE" = "host" ]; then
+  echo "[m4] DWC3 currently in host role; resetting to none and settling 2.5s..."
+  if [ -w "$ROLE_NODE" ]; then
+    echo none > "$ROLE_NODE" 2>/dev/null || true
+  fi
+  k=0
+  while [ "$(cat "$ROLE_NODE" 2>/dev/null || echo "")" = "host" ] && [ "$k" -lt 20 ]; do
+    sleep 0.1
+    k=$((k + 1))
+  done
+  sleep 2.5
+fi
+
 echo "[m4] unbinding g1 and loading $KO (ack_51=$ACK_51)..."
 setprop sys.usb.config none || true
+k=0
+while [ "$(getprop sys.usb.config)" != "none" ] && [ "$k" -lt 20 ]; do
+  sleep 0.1
+  k=$((k + 1))
+done
 echo "none" > /config/usb_gadget/g1/UDC 2>/dev/null || true
+sleep 0.8
 insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51"
 
 echo "[m4] starting carplay-usbd daemon on $SOCK..."
