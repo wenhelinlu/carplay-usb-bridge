@@ -54,6 +54,9 @@ if lsmod | grep -q '^carplay_gadget '; then
     exit 1
   fi
 fi
+for _f in "$LOG" "$AUDIO_LOG" "$APP_LOG"; do
+  [ -s "$_f" ] && mv -f "$_f" "${_f}.prev" 2>/dev/null || true
+done
 rm -f "$SOCK" "$AUDIO_SOCK" "$LOG" "$AUDIO_LOG" "$APP_LOG"
 ip -6 rule del pref 10500 2>/dev/null || true
 logcat -c
