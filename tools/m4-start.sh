@@ -61,7 +61,7 @@ rm -f "$SOCK" "$AUDIO_SOCK" "$LOG" "$AUDIO_LOG" "$APP_LOG"
 ip -6 rule del pref 10500 2>/dev/null || true
 logcat -c
 # Persist key CarPlay/audio/bitrate logs across logcat rotation for post-drive diagnosis.
-nohup logcat -v time -s HyperCarWired HyperCarWiredUI HyperCarWiredShell > "$APP_LOG" 2>&1 </dev/null &
+nohup logcat -v time -s HyperCarWired HyperCarWiredUI HyperCarWiredShell HyperCar > "$APP_LOG" 2>&1 </dev/null &
 
 # Save current phone orientation lock once so m4-stop.sh can restore it (CarWith may unlock it).
 ROT_FILE=/data/local/tmp/m4_saved_rot
@@ -100,22 +100,41 @@ while [ "$(getprop sys.usb.config)" != "none" ] && [ "$k" -lt 20 ]; do
   k=$((k + 1))
 done
 
+# SAFETY: Wait until /sys/class/udc/a600000.dwc3 exists and settles before insmod.
+# Combined with match_existing_only=1 in carplay_gadget.c, this prevents dwc3_gadget_init()
+# -> usb_add_gadget() -> gadget_bind_driver() -> entry_dwc3_gadget_pullup() from hitting a
+# NULL pointer dereference at +0x168 inside dwc3_msm_notify_event().
+UDC_DIR=/sys/class/udc/a600000.dwc3
+UDC_FUNC="$UDC_DIR/function"
+if [ ! -e "$UDC_DIR" ]; then
+  echo "[m4] waiting for $UDC_DIR to appear..."
+  w=0
+  while [ ! -e "$UDC_DIR" ] && [ "$w" -lt 30 ]; do
+    sleep 0.1
+    w=$((w + 1))
+  done
+  if [ ! -e "$UDC_DIR" ]; then
+    echo "ERROR: $UDC_DIR did not appear within 3s — aborting safely!" >&2
+    exit 1
+  fi
+  sleep 1.0
+fi
+
 # Unbind g1 and immediately insmod carplay_gadget (no long sleep between unbind
 # and insmod, otherwise HyperOS init/adbd rebinds g1 to a600000.dwc3 first).
-# Verify /sys/class/udc/a600000.dwc3/function == carplay_gadget; retry up to 3x.
-UDC_FUNC=/sys/class/udc/a600000.dwc3/function
+# Verify /sys/class/udc/a600000.dwc3/function == carplay_gadget; retry up to 5x.
 bound=0
 attempt=0
-while [ "$attempt" -lt 3 ]; do
+while [ "$attempt" -lt 5 ]; do
   attempt=$((attempt + 1))
   echo "none" > /config/usb_gadget/g1/UDC 2>/dev/null || echo "" > /config/usb_gadget/g1/UDC 2>/dev/null || true
-  insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51"
+  insmod "$KO" udc_name=a600000.dwc3 "ack_51=$ACK_51" || true
   cur_fn=$(cat "$UDC_FUNC" 2>/dev/null || echo "")
   if [ "$cur_fn" = "carplay_gadget" ]; then
     bound=1
     break
   fi
-  echo "[m4] UDC still owned by '${cur_fn:-none}' after insmod (attempt $attempt/3); retrying..."
+  echo "[m4] UDC still owned by '${cur_fn:-none}' after insmod (attempt $attempt/5); retrying..."
   r=0
   while lsmod | grep -q '^carplay_gadget ' && [ "$r" -lt 6 ]; do
     rmmod carplay_gadget 2>/dev/null || true
@@ -129,7 +148,7 @@ while [ "$attempt" -lt 3 ]; do
     exit 1
   fi
   setprop sys.usb.config none || true
-  sleep 0.2
+  sleep 0.4
 done
 if [ "$bound" != "1" ]; then
   echo "ERROR: carplay_gadget failed to bind a600000.dwc3 (UDC function=$(cat "$UDC_FUNC" 2>/dev/null))" >&2

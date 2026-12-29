@@ -1063,15 +1063,16 @@ static void cp_unbind(struct usb_gadget *gadget)
 }
 
 static struct usb_gadget_driver cp_gadget_driver = {
-	.function   = DRIVER_NAME,
-	.max_speed  = USB_SPEED_HIGH,
-	.bind       = cp_bind,
-	.unbind     = cp_unbind,
-	.setup      = cp_setup,
-	.disconnect = cp_disconnect,
-	.reset      = cp_reset,
-	.suspend    = cp_suspend,
-	.resume     = cp_resume,
+	.function            = DRIVER_NAME,
+	.max_speed           = USB_SPEED_HIGH,
+	.match_existing_only = 1,
+	.bind                = cp_bind,
+	.unbind              = cp_unbind,
+	.setup               = cp_setup,
+	.disconnect          = cp_disconnect,
+	.reset               = cp_reset,
+	.suspend             = cp_suspend,
+	.resume              = cp_resume,
 	.driver = {
 		.name  = DRIVER_NAME,
 		.owner = THIS_MODULE,
